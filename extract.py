@@ -10,7 +10,8 @@ SALARY_RE = re.compile(
     re.I,
 )
 
-MONTHS = (r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?"
+MONTHS = (r"(?:January|February|March|April|May|June|July|August|September|October|November|December"
+          r"|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)(?![a-z])\.?"
           r"|(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)[а-я]*")
 DATE = (rf"\d{{1,2}}[./-]\d{{1,2}}[./-]\d{{2,4}}"
         rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{MONTHS})(?:\s+\d{{4}})?"
@@ -23,12 +24,13 @@ JOIN_RE = re.compile(
 URGENT_RE = re.compile(r"\b(ASAP|urgent(?:ly)?|immediate(?:ly)?|срочно)\b", re.I)
 LOOSE_DATE_RE = re.compile(rf"(?:^|[–\-|,(]\s*)(\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{MONTHS})(?:\s+\d{{4}})?)", re.I)
 
-FULL_DATE_RE = re.compile(rf"\b(\d{{1,2}}\s+(?:{MONTHS})\s+20\d\d)", re.I)
+FULL_DATE_RE = re.compile(rf"\b(\d{{1,2}}\s+(?:{MONTHS})(?:\s+20\d\d)?)(?![a-zа-я])", re.I)
 
 ROT_RE = re.compile(
     r"((?<![\d/.])\d{1,2}\s?/\s?\d{1,2}(?![\d/.])\s?(?:weeks|wks|w|days|недел\w*)?"
     r"|(?:rotation|contract|duration|контракт|ротация)\s*[:\-–]?\s*(?:of\s+)?[+\-/±]*\s*\d{1,2}(?:\s?[-–+/]\s?\d{1,2})?\s?(?:weeks|wks|months|mos|days|недел\w*|мес\w*)"
-    r"|\d{1,2}(?:\s?[-–]\s?\d{1,2})?\s?(?:weeks|months)\s+(?:on|contract|rotation))",
+    r"|\d{1,2}(?:\s?[-–]\s?\d{1,2})?\s?(?:weeks|months)\s+(?:on|contract|rotation)"
+    r"|\d{1,2}(?:\s?[-–]\s?\d{1,2})?\s?(?:weeks|months?)\s?\(?\s?(?:\+/?-|±)\s?\d{1,2}\s?\)?)",
     re.I,
 )
 
@@ -42,7 +44,7 @@ def extract(text):
     out = {}
     m = SALARY_RE.search(text)
     if m and re.search(r"\d{3}|\dk", m.group(0), re.I):  # отсекаем «$5» и т.п.
-        out["salary"] = _clean(m.group(0))
+        out["salary"] = _clean(re.sub(r"^(?:salary|wage|зарплата|зп|оплата)\s*[:\-–]?\s*", "", m.group(0), flags=re.I))
     m = JOIN_RE.search(text)
     if m:
         out["joining"] = _clean(m.group(1))

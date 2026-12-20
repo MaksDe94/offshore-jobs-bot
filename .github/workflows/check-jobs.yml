@@ -9,6 +9,10 @@ on:
         description: "Только показать найденное, ничего не отправлять"
         type: boolean
         default: false
+      resend:
+        description: "Прислать заново N уже найденных вакансий (0 — нет)"
+        type: number
+        default: 0
 
 permissions:
   contents: write             # чтобы сохранять seen.json обратно в репозиторий
@@ -33,6 +37,7 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+          RESEND: ${{ inputs.resend || 0 }}
         run: python bot.py $DRY_RUN
       - name: Запомнить отправленные
         if: ${{ !inputs.dry_run }}

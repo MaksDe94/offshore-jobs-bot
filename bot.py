@@ -56,6 +56,41 @@ class Matcher:
         self.inc = make_pattern(keywords)
         self.exc = make_pattern(exclude or [])
         self.fleet = make_pattern((fleet or []) + (companies or [])) if fleet else None
+        self.vessel_pat = make_pattern([f for f in (fleet or []) if len(f) > 2 or f.isupper()])
+        self.company_pat = make_pattern(companies or [])
+
+    def rank(self, text):
+        """Должность в нормальном виде."""
+        m = self.inc.search(text or "") if self.inc else None
+        if not m:
+            return ""
+        r = m.group(0).lower()
+        if "super" in r:
+            return "Technical Superintendent"
+        if "manager" in r:
+            return "Technical Manager"
+        if re.search(r"c\s*/\s*e|ch\.?\s*eng|chief", r):
+            return "Chief Engineer"
+        return squash(m.group(0))
+
+    def vessels(self, *texts):
+        """Тип судна / работ: AHTS, PSV, DP2... (сначала из названия, потом из описания)."""
+        out, seen = [], set()
+        for t in texts:
+            for m in (self.vessel_pat.finditer(t or "") if self.vessel_pat else []):
+                v = squash(m.group(0))
+                v = {"oil-gas": "Oil & Gas"}.get(v.lower(), v)
+                key = re.sub(r"[\s.-]", "", v.lower())
+                if key not in seen:
+                    seen.add(key)
+                    out.append(v if not v.islower() else v.title())
+        generic = {"offshore", "oil&gas", "drilling", "subsea"}
+        specific = [v for v in out if re.sub(r"\s", "", v.lower()) not in generic]
+        return ", ".join((specific or out)[:3])
+
+    def company(self, text):
+        m = self.company_pat.search(text or "") if self.company_pat else None
+        return squash(m.group(0)) if m else ""
 
     def __call__(self, text):
         if not text or not self.inc or not self.inc.search(text):
@@ -125,9 +160,7 @@ def search_linkedin(cfg, match):
                     continue
                 location = card.select_one(".job-search-card__location")
                 when = card.select_one("time")
-                details = " · ".join(
-                    squash(x.get_text()) for x in (company, location, when) if x
-                )
+                details = squash(when.get_text()) if when else ""
                 jobs.append({
                     "source": "LinkedIn",
                     "title": title,
@@ -135,6 +168,8 @@ def search_linkedin(cfg, match):
                     "url": clean_url(a["href"]),
                     "text": title,
                     "fetch_details": True,
+                    "company": squash(company.get_text()) if company else "",
+                    "location": squash(location.get_text()) if location else "",
                 })
             time.sleep(6)
     return jobs
@@ -199,6 +234,7 @@ def search_lever(site, match):
         desc = p.get("descriptionPlain", "") or ""
         if match(title) and (site.get("offshore") or match.is_fleet(f"{title} {meta} {desc[:1500]}")):
             jobs.append({"source": site["name"], "title": title, "details": meta,
+                         "company": site["name"], "location": cats.get("location", ""),
                          "url": clean_url(p.get("hostedUrl", "")), "text": f"{title}\n{meta}\n{desc}"})
     print(f"[{site['name']}] Lever: всего {len(data)}, подходящих {len(jobs)}")
     return jobs
@@ -349,9 +385,20 @@ def page_text(url):
     return main.get_text("\n")[:8000]
 
 
-def enrich(job):
-    """Добавляем зарплату / дату посадки / контракт, если их удаётся найти."""
-    info = extract(job.get("text") or f"{job['title']} {job.get('details', '')}")
+def enrich(job, match=None):
+    """Добавляем зарплату / дату посадки / контракт, должность, судно, компанию."""
+    text = job.get("text") or f"{job['title']} {job.get('details', '')}"
+    # «Chief Engineer ... at Select Offshore» → компания отдельно
+    m = re.search(r"\s+at\s+([A-Z][^|–]{2,60})$", job["title"])
+    if m and not job.get("company"):
+        job["company"] = squash(m.group(1))
+        job["title"] = job["title"][:m.start()].strip()
+    if match:
+        job.setdefault("rank", match.rank(job["title"]) or match.rank(text))
+        job.setdefault("vessel", match.vessels(job["title"] + " " + job["url"], text))
+        if not job.get("company"):
+            job["company"] = match.company(job["title"] + " " + text)
+    info = extract(text)
     if job.get("fetch_details") and not (info.get("salary") and info.get("joining")):
         try:
             more = extract(page_text(job["url"]))
@@ -366,17 +413,28 @@ def enrich(job):
 
 def format_job(job):
     e = html.escape
-    lines = [f"<b>{e(job['title'])}</b>"]
-    if job.get("salary"):
-        lines.append(f"💰 {e(job['salary'])}")
-    if job.get("joining"):
-        lines.append(f"📅 Посадка: {e(job['joining'])}")
+    lines = [f"<b>👷 {e(job.get('rank') or job['title'])}</b>"]
+    if job.get("vessel"):
+        lines.append(f"🚢 Судно: {e(job['vessel'])}")
+    lines.append(f"📅 Посадка: {e(job.get('joining') or 'не указана')}")
+    lines.append(f"💰 Зарплата: {e(job.get('salary') or 'не указана')}")
     if job.get("contract"):
         lines.append(f"⏱ Контракт: {e(job['contract'])}")
-    details = job.get("details", "")
-    if details and details != job["title"]:
-        lines.append(e(squash(details, 250)))
-    lines.append(f"🔗 <a href=\"{e(job['url'], quote=True)}\">Открыть</a>  ·  {e(job['source'])}")
+    if job.get("company"):
+        lines.append(f"🏢 Компания: {e(job['company'])}")
+    if job.get("location"):
+        lines.append(f"📍 Место: {e(job['location'])}")
+
+    # остальная информация: оригинальное название + описание без повторов
+    lines.append("")
+    lines.append(f"📝 <i>{e(job['title'])}</i>")
+    details = squash(job.get("details", ""))
+    if details.lower().startswith(job["title"].lower()):
+        details = details[len(job["title"]):].strip(" ·|-–")
+    if details:
+        lines.append(e(squash(details, 300)))
+    lines.append("")
+    lines.append(f"🔗 <a href=\"{e(job['url'], quote=True)}\">Открыть вакансию</a> · {e(job['source'])}")
     return "\n".join(lines)
 
 
@@ -461,14 +519,19 @@ def main():
 
     seen = load_seen()
     first_run = not seen
-    new = [j for j in found if j["url"] not in seen]
+    resend = int(os.environ.get("RESEND", "0") or 0)
+    if dry or resend:
+        # пробный запуск и повторная отправка показывают всё найденное, даже уже отправленное
+        new = found[:resend] if resend else found
+        first_run = False
+    else:
+        new = [j for j in found if j["url"] not in seen]
     print(f"Найдено: {len(found)}, новых: {len(new)}")
 
     if dry:
         for j in new[:15]:
-            enrich(j)
-            print("-", j["source"], "|", j["title"], "|", j.get("salary", "—"), "|",
-                  j.get("joining", "—"), "|", j.get("contract", "—"), "|", j["url"])
+            enrich(j, match)
+            print(format_job(j).replace("\n", " / "))
         return
 
     now = datetime.now(timezone.utc).isoformat()
@@ -479,7 +542,7 @@ def main():
     sent = 0
     for j in new:
         if sent < limit:
-            if send_telegram(format_job(enrich(j))):
+            if send_telegram(format_job(enrich(j, match))):
                 sent += 1
                 seen[j["url"]] = now
             time.sleep(1.1)
