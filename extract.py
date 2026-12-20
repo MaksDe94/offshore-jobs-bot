@@ -15,7 +15,7 @@ MONTHS = (r"(?:January|February|March|April|May|June|July|August|September|Octob
           r"|(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)[а-я]*")
 DATE = (rf"\d{{1,2}}[./-]\d{{1,2}}[./-]\d{{2,4}}"
         rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{MONTHS})(?:\s+\d{{4}})?"
-        rf"|(?:early|mid|middle of|end of|late|beginning of|начало|середина|конец)?\s*(?:{MONTHS})(?:\s+\d{{1,2}}(?:st|nd|rd|th)?)?(?:\s+\d{{4}})?")
+        rf"|(?:early|mid|middle of|end of|late|beginning of|начало|середина|конец)?\s*(?:{MONTHS})(?:\s+\d{{1,2}}(?:st|nd|rd|th)?(?![\d]))?(?:,?\s+\d{{4}})?")
 JOIN_RE = re.compile(
     rf"(?:join(?:ing)?(?:\s+date)?|embark\w*|start(?:ing)?(?:\s+date)?|sign[\s-]?on|available\s+from|дата\s+посадки|посадка|выезд)"
     rf"\s*[:\-–]?\s*(?:on|in|from|around|approx\.?|с)?\s*({DATE}|ASAP|immediate(?:ly)?|urgent(?:ly)?|asap|срочно)",
@@ -35,6 +35,17 @@ ROT_RE = re.compile(
 )
 
 
+def is_past(val):
+    """Дата с годом, которая уже прошла (скорее дата публикации, а не посадки)."""
+    from datetime import date, datetime
+    for fmt in ("%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y"):
+        try:
+            return datetime.strptime(re.sub(r"(st|nd|rd|th)\b|,", "", val), fmt).date() <= date.today()
+        except ValueError:
+            pass
+    return False
+
+
 def _clean(s):
     return re.sub(r"\s+", " ", s).strip(" .,;:-–")
 
@@ -49,9 +60,16 @@ def extract(text):
     if m:
         out["joining"] = _clean(m.group(1))
     else:
-        m = URGENT_RE.search(text) or LOOSE_DATE_RE.search(text) or FULL_DATE_RE.search(text)
+        m = URGENT_RE.search(text)
         if m:
             out["joining"] = _clean(m.group(1))
+        else:
+            # дата без слова «joining» — может оказаться датой публикации, проверяем позже
+            for m in list(LOOSE_DATE_RE.finditer(text)) + list(FULL_DATE_RE.finditer(text)):
+                val = _clean(m.group(1))
+                if not is_past(val):
+                    out["joining"] = val
+                    break
     for m in ROT_RE.finditer(text):
         val = m.group(1)
         nums = re.fullmatch(r"(\d{1,2})\s?/\s?(\d{1,2})", val.strip())

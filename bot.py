@@ -51,12 +51,24 @@ def make_pattern(words):
     return re.compile("|".join(parts), re.I) if parts else None
 
 
+VESSEL_SYNONYMS = {
+    "anchorhandling": "AHTS", "tugsupply": "AHTS", "platformsupply": "PSV", "supplyvessel": "PSV",
+    "jackup": "Jack-Up", "divesupport": "DSV", "constructionvessel": "CSV", "walktowork": "W2W",
+    "pipelay": "Pipelay", "oil-gas": "Oil & Gas", "oilgas": "Oil & Gas", "dp2": "DP2", "dp3": "DP3",
+    "windfarm": "Wind farm", "offshorewind": "Offshore Wind", "multicat": "Multicat",
+}
+
+
 class Matcher:
     def __init__(self, keywords, exclude, fleet=None, companies=None):
         self.inc = make_pattern(keywords)
         self.exc = make_pattern(exclude or [])
         self.fleet = make_pattern((fleet or []) + (companies or [])) if fleet else None
-        self.vessel_pat = make_pattern([f for f in (fleet or []) if len(f) > 2 or f.isupper()])
+        vterms = [f for f in (fleet or []) if len(f) > 2 or f.isupper()]
+        self.vessel_canon = {re.sub(r"[\s.-]", "", f.lower()): f for f in vterms}
+        # для судов разрешаем «ERRV/MRV» и множественное число «PSVs»
+        self.vessel_pat = re.compile("|".join(
+            rf"(?<![\w]){re.escape(f).replace(chr(92) + ' ', r'[\s-]*')}s?(?![\w])" for f in vterms), re.I) if vterms else None
         self.company_pat = make_pattern(companies or [])
 
     def rank(self, text):
@@ -78,12 +90,14 @@ class Matcher:
         out, seen = [], set()
         for t in texts:
             for m in (self.vessel_pat.finditer(t or "") if self.vessel_pat else []):
-                v = squash(m.group(0))
-                v = {"oil-gas": "Oil & Gas"}.get(v.lower(), v)
+                v = re.sub(r"(?<=[A-Za-z]{3})s$", "", squash(m.group(0)))  # PSVs → PSV
+                key = re.sub(r"[\s.-]", "", v.lower())
+                v = self.vessel_canon.get(key, v)
+                v = VESSEL_SYNONYMS.get(re.sub(r"[\s.-]", "", v.lower()), v)
                 key = re.sub(r"[\s.-]", "", v.lower())
                 if key not in seen:
                     seen.add(key)
-                    out.append(v if not v.islower() else v.title())
+                    out.append(v)
         generic = {"offshore", "oil&gas", "drilling", "subsea"}
         specific = [v for v in out if re.sub(r"\s", "", v.lower()) not in generic]
         return ", ".join((specific or out)[:3])
@@ -428,7 +442,7 @@ def format_job(job):
     # остальная информация: оригинальное название + описание без повторов
     lines.append("")
     lines.append(f"📝 <i>{e(job['title'])}</i>")
-    details = squash(job.get("details", ""))
+    details = squash(re.sub(r"^(?:Location:\s*)?(?:Description:\s*)?", "", squash(job.get("details", ""))))
     if details.lower().startswith(job["title"].lower()):
         details = details[len(job["title"]):].strip(" ·|-–")
     if details:
