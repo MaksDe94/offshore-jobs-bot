@@ -1,6 +1,7 @@
 # Бот вакансий → Telegram
 
-Каждые 30 минут проверяет LinkedIn, jobatsea.online и maritime-zone.com и присылает в Telegram новые вакансии по ключевым словам (Chief Engineer, Technical Superintendent и др.). Работает бесплатно на GitHub Actions, свой сервер не нужен.
+Каждые 30 минут проверяет LinkedIn и jobatsea.online и присылает в Telegram новые вакансии **офшорного флота** (Chief Engineer, Technical Superintendent и др.).
+maritime-zone.com отключён: сайт закрыт от ботов защитой Cloudflare. Работает бесплатно на GitHub Actions, свой сервер не нужен.
 
 ## Настройка (≈10 минут)
 

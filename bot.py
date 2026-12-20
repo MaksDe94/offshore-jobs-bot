@@ -50,10 +50,10 @@ def make_pattern(words):
 
 
 class Matcher:
-    def __init__(self, keywords, exclude, fleet=None):
+    def __init__(self, keywords, exclude, fleet=None, companies=None):
         self.inc = make_pattern(keywords)
         self.exc = make_pattern(exclude or [])
-        self.fleet = make_pattern(fleet or [])
+        self.fleet = make_pattern((fleet or []) + (companies or [])) if fleet else None
 
     def __call__(self, text):
         if not text or not self.inc or not self.inc.search(text):
@@ -69,9 +69,10 @@ class Matcher:
 
 def clean_url(url):
     """Убираем трекинговые хвосты (?utm=..., #...) чтобы не было дублей."""
-    p = urlsplit(url)
+    p = urlsplit(url.strip())
     query = "" if "linkedin.com" in p.netloc else p.query
-    return urlunsplit((p.scheme, p.netloc, p.path.rstrip("/") or "/", query, ""))
+    scheme = "https" if p.scheme in ("http", "https") else p.scheme
+    return urlunsplit((scheme, p.netloc, p.path.rstrip("/") or "/", query, ""))
 
 
 def squash(text, limit=None):
@@ -117,6 +118,9 @@ def search_linkedin(cfg, match):
                 if not match(title):
                     continue
                 company = card.select_one(".base-search-card__subtitle, h4")
+                # офшор: признак в названии вакансии или известная офшорная компания
+                if not match.is_fleet(title + " " + (company.get_text() if company else "")):
+                    continue
                 location = card.select_one(".job-search-card__location")
                 when = card.select_one("time")
                 details = " · ".join(
@@ -170,6 +174,13 @@ def search_site(site, match):
     name = site["name"]
     jobs = []
     link_re = re.compile(site["link_pattern"]) if site.get("link_pattern") else None
+    for feed in site.get("rss", []):
+        try:
+            got = search_rss(feed, name, match)
+            print(f"[{name}] RSS {feed}: подходящих {len(got)}")
+            jobs += got
+        except Exception as e:  # noqa: BLE001
+            print(f"[{name}] RSS {feed}: ошибка {e}")
     for entry in site.get("urls", []):
         # url может быть строкой или {url: ..., offshore: true} — для разделов, где всё и так офшор
         url = entry["url"] if isinstance(entry, dict) else entry
@@ -323,7 +334,8 @@ def main():
 
     with open(os.path.join(HERE, "config.yaml"), encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
-    match = Matcher(cfg.get("keywords", []), cfg.get("exclude", []), cfg.get("fleet"))
+    match = Matcher(cfg.get("keywords", []), cfg.get("exclude", []), cfg.get("fleet"),
+                    cfg.get("offshore_companies"))
 
     found = []
     if cfg.get("linkedin", {}).get("enabled"):

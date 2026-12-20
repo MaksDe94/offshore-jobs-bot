@@ -13,6 +13,13 @@ exclude:
   - Software
   - Civil
   - Electrical Chief Engineer
+  - Piping
+  - CAD
+  - Design
+  - Structural
+  - Process
+  - Project
+  - Naval Architect
 
 # Только офшорный флот: вакансия с сайтов проходит, если рядом с должностью
 # есть хотя бы один из этих признаков. Убери весь блок, чтобы искать по всему флоту.
@@ -64,6 +71,66 @@ fleet:
   - Survey vessel
   - ROV
 
+# Офшорные компании: вакансия Chief Engineer у них считается офшорной,
+# даже если в названии нет PSV/AHTS и т.п. (нужно в первую очередь для LinkedIn).
+offshore_companies:
+  - Tidewater
+  - Bourbon
+  - Solstad
+  - DOF
+  - Siem
+  - Havila
+  - Edda
+  - Boskalis
+  - Subsea 7
+  - Subsea7
+  - TechnipFMC
+  - Saipem
+  - McDermott
+  - Allseas
+  - Heerema
+  - Van Oord
+  - Jan De Nul
+  - DEME
+  - Seadrill
+  - Transocean
+  - Valaris
+  - Noble Corporation
+  - Borr Drilling
+  - Shelf Drilling
+  - Diamond Offshore
+  - Maersk Supply
+  - Swire Pacific Offshore
+  - POSH
+  - Harvey Gulf
+  - Hornbeck
+  - Edison Chouest
+  - SEACOR
+  - Topaz
+  - Vroon
+  - Esvagt
+  - Eidesvik
+  - Island Offshore
+  - Olympic Subsea
+  - Fugro
+  - Ocean Infinity
+  - Helix
+  - Oceaneering
+  - Bumi Armada
+  - SBM
+  - MODEC
+  - Yinson
+  - BW Offshore
+  - P&O Maritime
+  - Zamil
+  - Halul
+  - Ocean Installer
+  - Northern Offshore
+  - Bibby Marine
+  - Windcat
+  - Cadeler
+  - Fred. Olsen
+
 linkedin:
   enabled: true
   # Что вбивать в поиск LinkedIn (каждая фраза — отдельный запрос).
@@ -80,17 +147,12 @@ linkedin:
 # offshore: true — раздел целиком офшорный, отдельный признак офшора не требуется.
 sites:
   - name: Job at Sea
+    rss:
+      - https://jobatsea.online/rss/all/     # ~40 последних вакансий
     link_pattern: "/job/\\d+/"
     urls:
       - https://jobatsea.online/
-      - https://jobatsea.online/jobs/Engine_Officers/
-      - https://jobatsea.online/jobs/On_shore/
-      - {url: "https://jobatsea.online/jobs/Offshore/", offshore: true}
-      - {url: "https://jobatsea.online/jobs/Oil_Gas_Jobs/", offshore: true}
-      - {url: "https://jobatsea.online/jobs/Drilling/", offshore: true}
-      - {url: "https://jobatsea.online/jobs/oc/", offshore: true}
-      - {url: "https://jobatsea.online/jobs/srd/", offshore: true}
-      - {url: "https://jobatsea.online/jobs/owf/", offshore: true}
+    # Разделы (/jobs/Offshore/ и т.п.) сайт закрывает от ботов через Cloudflare, поэтому не используются.
 
   # maritime-zone.com закрыт защитой Cloudflare от ботов — автоматически не читается.
   # - name: Maritime Zone
