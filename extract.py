@@ -26,6 +26,8 @@ LOOSE_DATE_RE = re.compile(rf"(?:^|[–\-|,(]\s*)(\d{{1,2}}(?:st|nd|rd|th)?\s+(?
 
 FULL_DATE_RE = re.compile(rf"\b(\d{{1,2}}\s+(?:{MONTHS})(?:\s+20\d\d)?)(?![a-zа-я])", re.I)
 
+NUM_DATE_RE = re.compile(r"(?<![\d/.])(\d{1,2}[./]\d{1,2}[./]20\d\d)(?!\d)")
+
 ROT_RE = re.compile(
     r"((?<![\d/.])\d{1,2}\s?/\s?\d{1,2}(?![\d/.])\s?(?:weeks|wks|w|days|недел\w*)?"
     r"|(?:rotation|contract|duration|контракт|ротация)\s*[:\-–]?\s*(?:of\s+)?[+\-/±]*\s*\d{1,2}(?:\s?[-–+/]\s?\d{1,2})?\s?(?:weeks|wks|months|mos|days|недел\w*|мес\w*)"
@@ -38,7 +40,7 @@ ROT_RE = re.compile(
 def is_past(val):
     """Дата с годом, которая уже прошла (скорее дата публикации, а не посадки)."""
     from datetime import date, datetime
-    for fmt in ("%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y"):
+    for fmt in ("%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y", "%d.%m.%Y", "%d/%m/%Y"):
         try:
             return datetime.strptime(re.sub(r"(st|nd|rd|th)\b|,", "", val), fmt).date() <= date.today()
         except ValueError:
@@ -57,7 +59,7 @@ def extract(text):
     if m and re.search(r"\d{3}|\dk", m.group(0), re.I):  # отсекаем «$5» и т.п.
         out["salary"] = _clean(re.sub(r"^(?:salary|wage|зарплата|зп|оплата)\s*[:\-–]?\s*", "", m.group(0), flags=re.I))
     m = JOIN_RE.search(text)
-    if m:
+    if m and not is_past(_clean(m.group(1))):
         out["joining"] = _clean(m.group(1))
     else:
         m = URGENT_RE.search(text)
@@ -65,7 +67,7 @@ def extract(text):
             out["joining"] = _clean(m.group(1))
         else:
             # дата без слова «joining» — может оказаться датой публикации, проверяем позже
-            for m in list(LOOSE_DATE_RE.finditer(text)) + list(FULL_DATE_RE.finditer(text)):
+            for m in list(LOOSE_DATE_RE.finditer(text)) + list(FULL_DATE_RE.finditer(text)) + list(NUM_DATE_RE.finditer(text)):
                 val = _clean(m.group(1))
                 if not is_past(val):
                     out["joining"] = val
@@ -88,6 +90,7 @@ def extract(text):
 
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}", re.I)
 PHONE_RE = re.compile(r"(?<![\w/])\+\d[\d\s().-]{7,18}\d")
+TG_JUNK = {"share", "joinchat", "addstickers", "proxy", "socks", "iv", "telegram", "username", "channel"}
 TG_RE = re.compile(r"(?:t\.me/|telegram\.me/|(?<![\w.])@)([A-Za-z][\w]{4,31})\b")
 WA_RE = re.compile(r"(?:wa\.me/|whatsapp[^\d+]{0,15})(\+?\d[\d\s-]{7,16}\d)", re.I)
 JUNK_EMAIL = re.compile(r"^(?:no-?reply|privacy|gdpr|support|webmaster|admin|abuse|example|wordpress|dpo)@|"
@@ -131,6 +134,6 @@ def contacts(text, ignore_domains=(), ignore_tg=()):
         else:
             add(f"WhatsApp +{digits}")
     for t in TG_RE.findall(text):
-        if t.lower() not in ignore_tg and not t.lower().endswith("bot"):
+        if t.lower() not in ignore_tg and t.lower() not in TG_JUNK and not t.lower().endswith("bot"):
             add(f"@{t}")
     return out[:5]
