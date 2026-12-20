@@ -265,6 +265,8 @@ def search_site(site, match):
         feed = feed["url"] if isinstance(feed, dict) else feed
         try:
             got = search_rss(feed, name, match, fleet_ok)
+            for j in got:
+                j["fetch_details"] = site.get("details", True)
             print(f"[{name}] RSS {feed}: подходящих {len(got)}")
             jobs += got
         except Exception as e:  # noqa: BLE001
