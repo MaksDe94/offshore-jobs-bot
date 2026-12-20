@@ -78,6 +78,7 @@ def extract(text):
             before = text[max(0, m.start() - 25):m.start()].lower()
             if not re.search(r"rotation|rota|ротац|schedule|swing", before):
                 continue
-        out["contract"] = _clean(val)
+        out["contract"] = _clean(re.sub(r"^(?:duration|contract|rotation|контракт|ротация)\s*[:\-–]?\s*(?:of\s+)?",
+                                        "", val, flags=re.I)) or _clean(val)
         break
     return out
