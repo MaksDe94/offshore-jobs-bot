@@ -16,8 +16,8 @@ fi
 
 echo "==> Устанавливаю пакеты"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq git python3 python3-venv ca-certificates >/dev/null
+apt-get -o DPkg::Lock::Timeout=600 update -qq
+apt-get -o DPkg::Lock::Timeout=600 install -y -qq git python3 python3-venv ca-certificates >/dev/null
 
 id jobbot >/dev/null 2>&1 || useradd --system --home-dir "$BASE" --shell /usr/sbin/nologin jobbot
 mkdir -p "$BASE" "$DATA"
