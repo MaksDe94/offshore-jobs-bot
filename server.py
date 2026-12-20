@@ -27,7 +27,7 @@ if not TOKEN:
 API = f"https://api.telegram.org/bot{TOKEN}"
 CHECK_MINUTES = int(os.environ.get("CHECK_MINUTES", "5"))
 LINKEDIN_MINUTES = int(os.environ.get("LINKEDIN_MINUTES", "30"))
-UPDATE_MINUTES = int(os.environ.get("UPDATE_MINUTES", "60"))
+UPDATE_MINUTES = int(os.environ.get("UPDATE_MINUTES", "10"))
 
 lock = threading.Lock()
 state = {
@@ -45,7 +45,8 @@ HELP = (
     "/remove Chief Officer — убрать должность\n"
     "/pause — приостановить рассылку\n"
     "/resume — возобновить\n"
-    "/status — когда была проверка, есть ли ошибки"
+    "/status — когда была проверка, есть ли ошибки\n"
+    "/update — сразу подтянуть обновления бота"
 )
 
 
@@ -128,30 +129,35 @@ def scheduler():
         time.sleep(CHECK_MINUTES * 60)
 
 
+def update_now():
+    """git pull; если код изменился — перезапуск (systemd поднимет бота снова). Иначе False."""
+    before = subprocess.run(["git", "-C", bot.HERE, "rev-parse", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "-C", bot.HERE, "pull", "--ff-only", "-q"],
+                   capture_output=True, timeout=120)
+    after = subprocess.run(["git", "-C", bot.HERE, "rev-parse", "HEAD"],
+                           capture_output=True, text=True).stdout.strip()
+    if not (before and after and before != after):
+        return False
+    changed = subprocess.run(["git", "-C", bot.HERE, "diff", "--name-only", before, after],
+                             capture_output=True, text=True).stdout.split()
+    code = [f for f in changed if f.endswith((".py", ".yaml", ".txt"))]
+    if not code:
+        return False  # изменились только данные (seen.json и т.п.) — перезапуск не нужен
+    if "requirements.txt" in code:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r",
+                        os.path.join(bot.HERE, "requirements.txt")], timeout=600)
+    log("обновился код:", ", ".join(code), "— перезапускаюсь")
+    open(os.path.join(bot.DATA_DIR, ".updated"), "w").close()
+    with lock:
+        os._exit(0)
+
+
 def updater():
-    """Раз в час: git pull; если код изменился — перезапуск (systemd поднимет бота снова)."""
     while True:
         time.sleep(UPDATE_MINUTES * 60)
         try:
-            before = subprocess.run(["git", "-C", bot.HERE, "rev-parse", "HEAD"],
-                                    capture_output=True, text=True).stdout.strip()
-            subprocess.run(["git", "-C", bot.HERE, "pull", "--ff-only", "-q"],
-                           capture_output=True, timeout=120)
-            after = subprocess.run(["git", "-C", bot.HERE, "rev-parse", "HEAD"],
-                                   capture_output=True, text=True).stdout.strip()
-            if before and after and before != after:
-                changed = subprocess.run(["git", "-C", bot.HERE, "diff", "--name-only", before, after],
-                                         capture_output=True, text=True).stdout.split()
-                code = [f for f in changed if f.endswith((".py", ".yaml", ".txt"))]
-                if not code:
-                    continue  # изменились только данные (seen.json и т.п.) — перезапуск не нужен
-                if "requirements.txt" in code:
-                    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r",
-                                    os.path.join(bot.HERE, "requirements.txt")], timeout=600)
-                log("обновился код:", ", ".join(code), "— перезапускаюсь")
-                open(os.path.join(bot.DATA_DIR, ".updated"), "w").close()
-                with lock:
-                    os._exit(0)
+            update_now()
         except Exception as e:  # noqa: BLE001
             log("обновление:", e)
 
@@ -254,6 +260,13 @@ def handle(msg):
         bot.save_settings(st)
         reply(chat, "▶️ Рассылка включена.")
 
+    elif cmd == "/update":
+        reply(chat, "🔄 Проверяю обновления…")
+        try:
+            update_now()
+            reply(chat, "Обновлений нет, бот уже свежий.")
+        except Exception as e:  # noqa: BLE001
+            reply(chat, f"Не получилось обновиться: {e}")
     elif cmd == "/status":
         errs = state["last_errors"]
         reply(chat,
@@ -310,12 +323,15 @@ def main():
         {"command": "pause", "description": "Пауза рассылки"},
         {"command": "resume", "description": "Включить рассылку"},
         {"command": "status", "description": "Состояние бота"},
+        {"command": "update", "description": "Обновить бота"},
         {"command": "help", "description": "Помощь"},
     ]))
     log(f"бот запущен: проверка каждые {CHECK_MINUTES} мин")
     flag = os.path.join(bot.DATA_DIR, ".updated")
     if os.path.exists(flag):
-        os.remove(flag)  # тихий перезапуск после автообновления
+        os.remove(flag)  # перезапуск после автообновления
+        if owner_id():
+            reply(owner_id(), "🔄 Бот обновился, новая версия уже работает.")
     elif owner_id():
         reply(owner_id(), "🟢 Бот запущен на сервере. Проверяю сайты каждые "
               f"{CHECK_MINUTES} мин. /help — команды.")
