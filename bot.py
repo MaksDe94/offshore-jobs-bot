@@ -309,6 +309,8 @@ def inspect(url):
     for link in soup.select("link[type*='rss'], link[type*='atom']"):
         print("FEED:", urljoin(url, link.get("href", "")))
     print("TITLE:", squash(soup.title.get_text() if soup.title else ""))
+    for sc in soup.find_all("script", src=True):
+        print("SCRIPT:", urljoin(url, sc["src"]))
     print("---- LINKS ----")
     for a in soup.find_all("a", href=True)[:200]:
         print(squash(a.get_text(" "), 80), "=>", urljoin(url, a["href"]))
