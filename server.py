@@ -1,0 +1,317 @@
+"""Постоянно работающий бот для VPS.
+
+- каждые CHECK_MINUTES минут (по умолчанию 5) проверяет сайты и шлёт новые вакансии;
+- LinkedIn — реже (раз в LINKEDIN_MINUTES, по умолчанию 30), чтобы его не блокировали;
+- сразу отвечает на команды в Telegram: /search, /last, /add, /remove, /list, /pause, /resume, /status;
+- раз в час подтягивает обновления кода из GitHub и перезапускается, если они есть.
+
+Запуск: TELEGRAM_TOKEN=... DATA_DIR=/opt/jobbot/data python server.py
+"""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+
+import requests
+
+import bot
+
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
+if not TOKEN:
+    sys.exit("Не задан TELEGRAM_TOKEN")
+API = f"https://api.telegram.org/bot{TOKEN}"
+CHECK_MINUTES = int(os.environ.get("CHECK_MINUTES", "5"))
+LINKEDIN_MINUTES = int(os.environ.get("LINKEDIN_MINUTES", "30"))
+UPDATE_MINUTES = int(os.environ.get("UPDATE_MINUTES", "60"))
+
+lock = threading.Lock()
+state = {
+    "last_check": None, "last_found": [], "last_sent": 0, "last_errors": [],
+    "last_linkedin": 0.0, "checks": 0,
+}
+
+HELP = (
+    "🤖 <b>Бот офшорных вакансий</b>\n\n"
+    f"Проверяю сайты каждые {CHECK_MINUTES} мин и сразу присылаю новые вакансии.\n\n"
+    "/search — искать прямо сейчас\n"
+    "/last 5 — прислать 5 последних найденных (даже уже отправленные)\n"
+    "/list — что и где ищу\n"
+    "/add Chief Officer — добавить должность\n"
+    "/remove Chief Officer — убрать должность\n"
+    "/pause — приостановить рассылку\n"
+    "/resume — возобновить\n"
+    "/status — когда была проверка, есть ли ошибки"
+)
+
+
+def log(*a):
+    print(datetime.now().strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
+
+
+# ---------- Telegram ----------
+
+def tg(method, **params):
+    try:
+        r = requests.post(f"{API}/{method}", data=params, timeout=60)
+        return r.json()
+    except Exception as e:  # noqa: BLE001
+        log("Telegram", method, e)
+        return {}
+
+
+def reply(chat_id, text):
+    tg("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML",
+       disable_web_page_preview="true")
+
+
+def owner_id():
+    try:
+        with open(bot.CHAT_FILE, encoding="utf-8") as f:
+            return str(json.load(f).get("chat_id", ""))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return os.environ.get("TELEGRAM_CHAT_ID", "")
+
+
+def set_owner(chat_id):
+    with open(bot.CHAT_FILE, "w", encoding="utf-8") as f:
+        json.dump({"chat_id": str(chat_id)}, f)
+    bot._chat_id = str(chat_id)
+
+
+# ---------- проверка сайтов ----------
+
+def check(force_linkedin=False):
+    """Одна проверка всех источников. Возвращает (найдено, отправлено)."""
+    with lock:
+        cfg = bot.load_config()
+        match = bot.make_matcher(cfg)
+        use_li = force_linkedin or time.time() - state["last_linkedin"] >= LINKEDIN_MINUTES * 60
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            found = bot.collect(cfg, match, linkedin=use_li)
+        if use_li:
+            state["last_linkedin"] = time.time()
+        errors = [ln for ln in out.getvalue().splitlines()
+                  if any(w in ln for w in ("ошибка", "не удалось", "HTTP 4", "HTTP 5"))]
+
+        seen = bot.load_seen()
+        new = [j for j in found if j["url"] not in seen]
+        now = datetime.now(timezone.utc).isoformat()
+        limit = int(cfg.get("max_messages_per_run", 30))
+        sent = 0
+        for j in new[:limit]:
+            if bot.send_telegram(bot.format_job(bot.enrich(j, match))):
+                sent += 1
+                seen[j["url"]] = now
+            time.sleep(1.1)
+        bot.save_seen(seen)
+
+        state.update(last_check=datetime.now(timezone.utc), last_found=found,
+                     last_sent=sent, last_errors=errors)
+        state["checks"] += 1
+        log(f"проверка: найдено {len(found)}, новых {len(new)}, отправлено {sent}, ошибок {len(errors)}")
+        return len(found), sent
+
+
+def scheduler():
+    while True:
+        if not bot.load_settings().get("paused"):
+            try:
+                check()
+            except Exception as e:  # noqa: BLE001
+                log("ошибка проверки:", e)
+        time.sleep(CHECK_MINUTES * 60)
+
+
+def updater():
+    """Раз в час: git pull; если код изменился — перезапуск (systemd поднимет бота снова)."""
+    while True:
+        time.sleep(UPDATE_MINUTES * 60)
+        try:
+            before = subprocess.run(["git", "-C", bot.HERE, "rev-parse", "HEAD"],
+                                    capture_output=True, text=True).stdout.strip()
+            subprocess.run(["git", "-C", bot.HERE, "pull", "--ff-only", "-q"],
+                           capture_output=True, timeout=120)
+            after = subprocess.run(["git", "-C", bot.HERE, "rev-parse", "HEAD"],
+                                   capture_output=True, text=True).stdout.strip()
+            if before and after and before != after:
+                changed = subprocess.run(["git", "-C", bot.HERE, "diff", "--name-only", before, after],
+                                         capture_output=True, text=True).stdout.split()
+                code = [f for f in changed if f.endswith((".py", ".yaml", ".txt"))]
+                if not code:
+                    continue  # изменились только данные (seen.json и т.п.) — перезапуск не нужен
+                if "requirements.txt" in code:
+                    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r",
+                                    os.path.join(bot.HERE, "requirements.txt")], timeout=600)
+                log("обновился код:", ", ".join(code), "— перезапускаюсь")
+                open(os.path.join(bot.DATA_DIR, ".updated"), "w").close()
+                with lock:
+                    os._exit(0)
+        except Exception as e:  # noqa: BLE001
+            log("обновление:", e)
+
+
+# ---------- команды ----------
+
+def ago(dt):
+    if not dt:
+        return "ещё не было"
+    m = int((datetime.now(timezone.utc) - dt).total_seconds() // 60)
+    return "только что" if m < 1 else f"{m} мин назад"
+
+
+def handle(msg):
+    chat = msg.get("chat", {}).get("id")
+    text = (msg.get("text") or "").strip()
+    if not chat or not text:
+        return
+    owner = owner_id()
+    if not owner:
+        set_owner(chat)
+        owner = str(chat)
+        reply(chat, "✅ Запомнил тебя. Вакансии буду присылать сюда.")
+    if str(chat) != owner:
+        reply(chat, "Это личный бот, команды принимаются только от владельца.")
+        return
+
+    cmd, _, arg = text.partition(" ")
+    cmd = cmd.split("@")[0].lower()
+    arg = arg.strip()
+    st = bot.load_settings()
+    cfg = bot.load_config()
+
+    if cmd in ("/start", "/help"):
+        reply(chat, HELP)
+
+    elif cmd == "/search":
+        reply(chat, "🔎 Ищу на всех сайтах…")
+
+        def run():
+            try:
+                found, sent = check(force_linkedin=True)
+                reply(chat, f"Готово: подходящих {found}, новых прислал {sent}."
+                      if sent else f"Новых вакансий нет (подходящих сейчас {found}, все уже присылал).")
+            except Exception as e:  # noqa: BLE001
+                reply(chat, f"Ошибка поиска: {e}")
+        threading.Thread(target=run, daemon=True).start()
+
+    elif cmd == "/last":
+        n = int(arg) if arg.isdigit() else 5
+        jobs = state["last_found"][:n]
+        if not jobs:
+            reply(chat, "Пока нечего показать — запусти /search.")
+        match = bot.make_matcher(cfg)
+        for j in jobs:
+            reply(chat, bot.format_job(bot.enrich(j, match)))
+            time.sleep(1.1)
+
+    elif cmd == "/list":
+        names = [s["name"] for s in cfg.get("sites", [])]
+        if cfg.get("linkedin", {}).get("enabled"):
+            names.insert(0, "LinkedIn")
+        reply(chat,
+              "👷 <b>Должности:</b> " + ", ".join(cfg.get("keywords", [])) + "\n"
+              f"🚢 <b>Флот:</b> только офшор ({len(cfg.get('fleet') or [])} признаков)\n"
+              f"🌐 <b>Сайты ({len(names)}):</b> " + ", ".join(names) + "\n"
+              f"⏱ Проверка каждые {CHECK_MINUTES} мин, LinkedIn — раз в {LINKEDIN_MINUTES} мин\n"
+              + ("⏸ Рассылка на паузе" if st.get("paused") else "▶️ Рассылка включена"))
+
+    elif cmd == "/add":
+        if not arg:
+            reply(chat, "Напиши так: /add Chief Officer")
+            return
+        kw = cfg.get("keywords", [])
+        if arg.lower() not in [k.lower() for k in kw]:
+            kw.append(arg)
+        st["keywords"] = kw
+        bot.save_settings(st)
+        reply(chat, f"➕ Добавил «{arg}». Ищу: " + ", ".join(kw))
+
+    elif cmd == "/remove":
+        kw = [k for k in cfg.get("keywords", []) if k.lower() != arg.lower()]
+        if len(kw) == len(cfg.get("keywords", [])):
+            reply(chat, f"«{arg}» нет в списке. Сейчас ищу: " + ", ".join(kw))
+            return
+        if not kw:
+            reply(chat, "Нельзя убрать последнюю должность.")
+            return
+        st["keywords"] = kw
+        bot.save_settings(st)
+        reply(chat, f"➖ Убрал «{arg}». Ищу: " + ", ".join(kw))
+
+    elif cmd == "/pause":
+        st["paused"] = True
+        bot.save_settings(st)
+        reply(chat, "⏸ Рассылка на паузе. /resume — включить.")
+
+    elif cmd == "/resume":
+        st["paused"] = False
+        bot.save_settings(st)
+        reply(chat, "▶️ Рассылка включена.")
+
+    elif cmd == "/status":
+        errs = state["last_errors"]
+        reply(chat,
+              f"🕐 Последняя проверка: {ago(state['last_check'])}\n"
+              f"🔎 Подходящих на сайтах: {len(state['last_found'])}\n"
+              f"📨 Прислано в последней проверке: {state['last_sent']}\n"
+              f"🔁 Проверок с запуска: {state['checks']}\n"
+              + ("⏸ На паузе\n" if st.get("paused") else "")
+              + ("⚠️ Проблемы:\n" + "\n".join(e[:120] for e in errs[:8]) if errs else "✅ Все сайты ответили"))
+
+    else:
+        reply(chat, "Не понял команду. /help — список команд.")
+
+
+def poll():
+    offset = None
+    while True:
+        try:
+            r = requests.get(f"{API}/getUpdates",
+                             params={"timeout": 50, "offset": offset,
+                                     "allowed_updates": '["message"]'},
+                             timeout=65).json()
+            for u in r.get("result", []):
+                offset = u["update_id"] + 1
+                if "message" in u:
+                    try:
+                        handle(u["message"])
+                    except Exception as e:  # noqa: BLE001
+                        log("команда:", e)
+        except Exception as e:  # noqa: BLE001
+            log("getUpdates:", e)
+            time.sleep(5)
+
+
+def main():
+    tg("deleteWebhook")
+    tg("setMyCommands", commands=json.dumps([
+        {"command": "search", "description": "Искать прямо сейчас"},
+        {"command": "last", "description": "Прислать последние найденные"},
+        {"command": "list", "description": "Что и где ищу"},
+        {"command": "add", "description": "Добавить должность"},
+        {"command": "remove", "description": "Убрать должность"},
+        {"command": "pause", "description": "Пауза рассылки"},
+        {"command": "resume", "description": "Включить рассылку"},
+        {"command": "status", "description": "Состояние бота"},
+        {"command": "help", "description": "Помощь"},
+    ]))
+    log(f"бот запущен: проверка каждые {CHECK_MINUTES} мин")
+    flag = os.path.join(bot.DATA_DIR, ".updated")
+    if os.path.exists(flag):
+        os.remove(flag)  # тихий перезапуск после автообновления
+    elif owner_id():
+        reply(owner_id(), "🟢 Бот запущен на сервере. Проверяю сайты каждые "
+              f"{CHECK_MINUTES} мин. /help — команды.")
+    threading.Thread(target=scheduler, daemon=True).start()
+    threading.Thread(target=updater, daemon=True).start()
+    poll()
+
+
+if __name__ == "__main__":
+    main()

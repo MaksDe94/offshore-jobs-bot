@@ -12,7 +12,28 @@ Columbia Shipmanagement.
 
 Диагностика сайта: вкладка Actions → «Диагностика сайтов» → Run workflow → указать адрес.
 
-## Настройка (≈10 минут)
+## Быстрый режим на своём сервере (VPS) — рекомендуется
+
+Проверка каждые 5 минут и мгновенные команды в Telegram.
+
+1. Купи VPS с **Ubuntu 22.04/24.04** (достаточно 1 CPU / 1 ГБ RAM: Hetzner CX22, DigitalOcean и т.п.).
+2. Открой консоль сервера (в панели хостинга кнопка «Console» или по SSH) и вставь:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/MaksDe94/offshore-jobs-bot/main/install.sh | bash
+   ```
+3. Вставь токен бота, когда скрипт спросит. Через минуту в Telegram придёт «🟢 Бот запущен на сервере».
+
+Команды в Telegram: `/search`, `/last 5`, `/list`, `/add Chief Officer`, `/remove Chief Officer`,
+`/pause`, `/resume`, `/status`. Сервер раз в час сам подтягивает обновления из этого репозитория.
+
+Полезное на сервере: `journalctl -u jobbot -f` — логи, `systemctl restart jobbot` — перезапуск,
+повторный запуск `install.sh` — обновление. Токен хранится в `/etc/jobbot.env`.
+
+После запуска сервера расписание в GitHub Actions нужно выключить, иначе вакансии будут приходить дважды.
+
+## Бесплатный режим (GitHub Actions)
+
+### Настройка (≈10 минут)
 
 ### 1. Создать бота в Telegram
 1. Напиши [@BotFather](https://t.me/BotFather) → `/newbot` → придумай имя.

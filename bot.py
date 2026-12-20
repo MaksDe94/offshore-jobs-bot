@@ -24,7 +24,10 @@ from bs4 import BeautifulSoup
 from extract import extract
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SEEN_FILE = os.path.join(HERE, "seen.json")
+# где хранить состояние (отправленные вакансии, чат, настройки); на сервере — отдельная папка
+DATA_DIR = os.environ.get("DATA_DIR", HERE)
+SEEN_FILE = os.path.join(DATA_DIR, "seen.json")
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 KEEP_DAYS = 90
 
 HEADERS = {
@@ -339,7 +342,7 @@ def search_site(site, match):
 
 # ---------- Telegram ----------
 
-CHAT_FILE = os.path.join(HERE, "chat.json")
+CHAT_FILE = os.path.join(DATA_DIR, "chat.json")
 _chat_id = None
 
 
@@ -500,6 +503,50 @@ def inspect(url):
     print(str(body)[:6000])
 
 
+def load_settings():
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_settings(st):
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False, indent=1)
+
+
+def load_config():
+    """config.yaml + изменения, сделанные командами бота (/add, /remove)."""
+    with open(os.path.join(HERE, "config.yaml"), encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    st = load_settings()
+    if st.get("keywords"):
+        cfg["keywords"] = st["keywords"]
+    return cfg
+
+
+def make_matcher(cfg):
+    return Matcher(cfg.get("keywords", []), cfg.get("exclude", []), cfg.get("fleet"),
+                   cfg.get("offshore_companies"))
+
+
+def collect(cfg, match, linkedin=True):
+    """Обходим все источники и возвращаем подходящие вакансии без дублей."""
+    found = []
+    if linkedin and cfg.get("linkedin", {}).get("enabled"):
+        found += search_linkedin(cfg["linkedin"], match)
+    for site in cfg.get("sites", []):
+        try:
+            found += search_site(site, match)
+        except Exception as e:  # noqa: BLE001 — один сломанный сайт не должен ронять остальные
+            print(f"[{site.get('name')}] ошибка: {e}")
+    unique = {}
+    for j in found:
+        unique.setdefault(j["url"], j)
+    return list(unique.values())
+
+
 def main():
     if "--inspect" in sys.argv:
         for u in sys.argv[sys.argv.index("--inspect") + 1:]:
@@ -516,22 +563,9 @@ def main():
         ok = send_telegram("✅ Бот вакансий на связи. Ищу: Chief Engineer / Technical Superintendent, офшорный флот.")
         sys.exit(0 if ok else 1)
 
-    with open(os.path.join(HERE, "config.yaml"), encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
-    match = Matcher(cfg.get("keywords", []), cfg.get("exclude", []), cfg.get("fleet"),
-                    cfg.get("offshore_companies"))
-
-    found = []
-    if cfg.get("linkedin", {}).get("enabled"):
-        found += search_linkedin(cfg["linkedin"], match)
-    for site in cfg.get("sites", []):
-        found += search_site(site, match)
-
-    # убираем дубли внутри одного запуска
-    unique = {}
-    for j in found:
-        unique.setdefault(j["url"], j)
-    found = list(unique.values())
+    cfg = load_config()
+    match = make_matcher(cfg)
+    found = collect(cfg, match)
 
     seen = load_seen()
     first_run = not seen
