@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Установка бота вакансий на VPS с Ubuntu/Debian. Запуск (от root):
 #   curl -fsSL https://raw.githubusercontent.com/MaksDe94/offshore-jobs-bot/main/install.sh | bash
-# Скрипт спросит токен бота. Повторный запуск обновляет бота и не трогает сохранённые данные.
+# Скрипт спросит токен бота (или возьмёт из переменной TELEGRAM_TOKEN). Повторный запуск обновляет бота и не трогает сохранённые данные.
 set -euo pipefail
 
 REPO="https://github.com/MaksDe94/offshore-jobs-bot"
@@ -40,9 +40,13 @@ for f in seen.json chat.json; do
 done
 
 if [ ! -f "$ENV_FILE" ]; then
-  echo
-  read -rsp "Вставь токен бота от @BotFather и нажми Enter: " TOKEN < /dev/tty
-  echo
+  TOKEN="${TELEGRAM_TOKEN:-}"   # можно передать заранее (cloud-config при создании сервера)
+  if [ -z "$TOKEN" ]; then
+    echo
+    read -rsp "Вставь токен бота от @BotFather и нажми Enter: " TOKEN < /dev/tty
+    echo
+  fi
+  TOKEN="$(printf '%s' "$TOKEN" | tr -d '[:space:]')"
   if [ -z "$TOKEN" ]; then echo "Токен пустой, прерываю."; exit 1; fi
   umask 077
   cat > "$ENV_FILE" <<EOF
