@@ -1,7 +1,16 @@
 # Бот вакансий → Telegram
 
-Каждые 30 минут проверяет LinkedIn и jobatsea.online и присылает в Telegram новые вакансии **офшорного флота** (Chief Engineer, Technical Superintendent и др.).
-maritime-zone.com отключён: сайт закрыт от ботов защитой Cloudflare. Работает бесплатно на GitHub Actions, свой сервер не нужен.
+Каждые 30 минут проверяет сайты и присылает в Telegram новые вакансии **офшорного флота**
+(Chief Engineer, Technical Superintendent и др.) с зарплатой, датой посадки и контрактом, если они указаны.
+
+**Источники:** LinkedIn, jobatsea.online, maritime-union.com, seajobs.ru, crew.sea-man.org,
+ukrcrewing.com.ua, martide.com, seacareer.com, iPS Powerful People, BSM, North Star Shipping (ERRV),
+Columbia Shipmanagement.
+
+**Не подключаются** (закрыты от ботов): maritime-zone.com, crewell.net, WRS, OSM Thome (их вакансии
+обычно дублируются на jobatsea и maritime-union).
+
+Диагностика сайта: вкладка Actions → «Диагностика сайтов» → Run workflow → указать адрес.
 
 ## Настройка (≈10 минут)
 
