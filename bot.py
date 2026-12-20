@@ -21,7 +21,7 @@ import requests
 import yaml
 from bs4 import BeautifulSoup
 
-from extract import extract
+from extract import contacts, extract
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # где хранить состояние (отправленные вакансии, чат, настройки); на сервере — отдельная папка
@@ -257,9 +257,54 @@ def search_lever(site, match):
     return jobs
 
 
+def search_workable(site, match):
+    """Карьерные сайты на Workable (например, DOF) — открытый JSON."""
+    acc = site["workable"]
+    data = get(f"https://apply.workable.com/api/v1/widget/accounts/{acc}").json()
+    jobs = []
+    for p in data.get("jobs", []):
+        title = squash(html.unescape(p.get("title", "")))
+        loc = ", ".join(x for x in (p.get("city"), p.get("country")) if x)
+        meta = " · ".join(x for x in (p.get("department"), loc, p.get("published_on") and f"опубликовано {p['published_on']}") if x)
+        if match(title) and (site.get("offshore") or match.is_fleet(f"{title} {meta}")):
+            jobs.append({"source": site["name"], "title": title, "details": meta,
+                         "company": site["name"], "location": loc,
+                         "url": p.get("url") or p.get("shortlink", ""),
+                         "detail_url": f"https://apply.workable.com/{acc}/jobs/view/{p.get('shortcode')}.md",
+                         "text": f"{title}\n{meta}", "fetch_details": True})
+    print(f"[{site['name']}] Workable: всего {len(data.get('jobs', []))}, подходящих {len(jobs)}")
+    return jobs
+
+
+def search_telegram(site, match):
+    """Публичный Telegram-канал с вакансиями: читаем веб-ленту t.me/s/<канал>."""
+    ch = site["telegram"]
+    soup = BeautifulSoup(get(f"https://t.me/s/{ch}").text, "html.parser")
+    jobs = []
+    for msg in soup.select("div.tgme_widget_message[data-post]"):
+        body = msg.select_one(".tgme_widget_message_text")
+        if not body:
+            continue
+        hrefs = " ".join(a["href"] for a in body.find_all("a", href=True))
+        text = body.get_text("\n") + "\n" + hrefs
+        if not match(text) or not (site.get("offshore") or match.is_fleet(text)):
+            continue
+        lines = [squash(x) for x in body.get_text("\n").split("\n") if squash(x)]
+        title = next((x for x in lines if match(x)), lines[0] if lines else "")
+        jobs.append({"source": site["name"], "title": squash(title, 120),
+                     "details": squash(" ".join(lines), 300),
+                     "url": f"https://t.me/{msg['data-post']}", "text": text, "fetch_details": False})
+    print(f"[{site['name']}] Telegram @{ch}: подходящих {len(jobs)}")
+    return jobs
+
+
 def search_site(site, match):
     if site.get("lever"):
         return search_lever(site, match)
+    if site.get("workable"):
+        return search_workable(site, match)
+    if site.get("telegram"):
+        return search_telegram(site, match)
     name = site["name"]
     jobs = []
     link_re = re.compile(site["link_pattern"]) if site.get("link_pattern") else None
@@ -391,17 +436,25 @@ def send_telegram(text):
 
 
 def page_text(url):
-    """Текст страницы вакансии (без меню, скриптов и подвала)."""
+    """Текст страницы вакансии (без меню, скриптов и подвала) + ссылки на контакты."""
     if "linkedin.com/jobs/view/" in url:
         m = re.search(r"(\d{6,})$", url)
         if not m:
             return ""
         url = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{m.group(1)}"
-    soup = BeautifulSoup(get(url).text, "html.parser")
+    raw = get(url).text
+    soup = BeautifulSoup(raw, "html.parser")
     for t in soup(["script", "style", "nav", "header", "footer", "noscript", "form"]):
         t.decompose()
     main = soup.find("main") or soup.find("article") or soup.select_one(".description__text") or soup.body or soup
-    return main.get_text("\n")[:8000]
+    links = [a["href"] for a in main.find_all("a", href=True)
+             if a["href"].startswith(("mailto:", "tel:", "https://wa.me", "https://t.me", "/cdn-cgi/l/email-protection"))]
+    cf = [f'data-cfemail="{x["data-cfemail"]}"' for x in main.select("[data-cfemail]")]
+    return main.get_text("\n")[:8000] + "\n" + " ".join(links + cf)
+
+
+# чьи контакты не показываем (сами сайты-агрегаторы, их поддержка); дополняется из config.yaml
+CONTACT_IGNORE = {"domains": [], "tg": []}
 
 
 def enrich(job, match=None):
@@ -418,15 +471,21 @@ def enrich(job, match=None):
         if not job.get("company"):
             job["company"] = match.company(job["title"] + " " + text)
     info = extract(text)
-    if job.get("fetch_details") and not (info.get("salary") and info.get("joining")):
+    cont = contacts(text, CONTACT_IGNORE["domains"], CONTACT_IGNORE["tg"])
+    if job.get("fetch_details") and not (info.get("salary") and info.get("joining") and cont):
         try:
-            more = extract(page_text(job["url"]))
-            for k, v in more.items():
+            page = page_text(job.get("detail_url") or job["url"])
+            for k, v in extract(page).items():
                 info.setdefault(k, v)
+            for c in contacts(page, CONTACT_IGNORE["domains"], CONTACT_IGNORE["tg"]):
+                if c not in cont:
+                    cont.append(c)
         except Exception as e:  # noqa: BLE001
             print(f"[детали] {job['url']}: {e}")
         time.sleep(1)
     job.update(info)
+    if cont:
+        job["contacts"] = ", ".join(cont[:5])
     return job
 
 
@@ -441,6 +500,8 @@ def format_job(job):
         lines.append(f"⏱ Контракт: {e(job['contract'])}")
     if job.get("company"):
         lines.append(f"🏢 Компания: {e(job['company'])}")
+    if job.get("contacts"):
+        lines.append(f"📞 Контакты: {e(job['contacts'])}")
     if job.get("location"):
         lines.append(f"📍 Место: {e(job['location'])}")
 
@@ -527,6 +588,10 @@ def load_config():
 
 
 def make_matcher(cfg):
+    ign = cfg.get("ignore_contacts", {}) or {}
+    CONTACT_IGNORE["domains"] = [d.lower() for d in ign.get("domains", [])]
+    CONTACT_IGNORE["tg"] = [t.lower().lstrip("@") for t in ign.get("telegram", [])] + \
+        [s["telegram"].lower() for s in cfg.get("sites", []) if s.get("telegram")]
     return Matcher(cfg.get("keywords", []), cfg.get("exclude", []), cfg.get("fleet"),
                    cfg.get("offshore_companies"))
 
