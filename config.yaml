@@ -1,0 +1,91 @@
+# Какие должности ищем. Регистр не важен. Вакансия подходит, если совпало хотя бы одно слово/фраза.
+keywords:
+  - Chief Engineer
+  - Ch. Engineer
+  - Ch.Eng
+  - C/E
+  - Technical Superintendent
+  - Tech. Superintendent
+  - Technical Manager
+
+# Если в названии есть что-то из этого — пропускаем (например, береговые инженеры не по профилю).
+exclude:
+  - Software
+  - Civil
+  - Electrical Chief Engineer
+
+# Только офшорный флот: вакансия с сайтов проходит, если рядом с должностью
+# есть хотя бы один из этих признаков. Убери весь блок, чтобы искать по всему флоту.
+fleet:
+  - Offshore
+  - PSV
+  - AHTS
+  - OSV
+  - MPSV
+  - Anchor Handling
+  - Platform Supply
+  - Supply vessel
+  - DP2
+  - DP3
+  - DP 2
+  - DP 3
+  - DPO
+  - ERRV
+  - FPSO
+  - FSO
+  - FSRU
+  - Drillship
+  - Drilling
+  - Jack-up
+  - Jackup
+  - Rig
+  - Semi-submersible
+  - Subsea
+  - DSV
+  - Dive Support
+  - CSV
+  - Construction Vessel
+  - SOV
+  - CSOV
+  - Walk to Work
+  - W2W
+  - Crew Boat
+  - CTV
+  - Pipelay
+  - Pipe Lay
+  - Cable Lay
+  - Heavy Lift
+  - Wind farm
+  - Windfarm
+  - Offshore Wind
+  - Tug Supply
+  - Accommodation vessel
+  - Seismic
+  - Survey vessel
+  - ROV
+
+linkedin:
+  enabled: true
+  # Что вбивать в поиск LinkedIn (каждая фраза — отдельный запрос).
+  # LinkedIn ищет и по описанию вакансии, поэтому офшорные слова стоят прямо в запросах.
+  queries:
+    - Chief Engineer offshore
+    - Chief Engineer DP2
+    - Chief Engineer AHTS
+    - Chief Engineer PSV
+    - Technical Superintendent offshore
+  locations:
+    - Worldwide
+  posted_within_hours: 24
+
+# Обычные сайты: бот открывает страницу и берёт все ссылки, где в тексте есть ключевые слова.
+sites:
+  - name: Job at Sea
+    urls:
+      - https://jobatsea.online/
+  - name: Maritime Zone
+    urls:
+      - https://maritime-zone.com/en/vacancies
+
+# Сколько максимум сообщений присылать за один запуск
+max_messages_per_run: 30

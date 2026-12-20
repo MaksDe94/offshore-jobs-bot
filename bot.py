@@ -1,0 +1,341 @@
+"""Бот-поисковик вакансий: LinkedIn + морские сайты -> Telegram.
+
+Запуск:
+  python bot.py            # проверить сайты и прислать новые вакансии
+  python bot.py --dry-run  # только напечатать найденное, ничего не отправлять и не запоминать
+  python bot.py --test     # отправить тестовое сообщение в Telegram
+
+Нужна переменная окружения TELEGRAM_TOKEN. TELEGRAM_CHAT_ID необязательна:
+без неё бот возьмёт чат из последнего сообщения, которое ему написали.
+"""
+import html
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote_plus, urljoin, urlsplit, urlunsplit
+
+import requests
+import yaml
+from bs4 import BeautifulSoup
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SEEN_FILE = os.path.join(HERE, "seen.json")
+KEEP_DAYS = 90
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    ),
+    "Accept-Language": "en-US,en;q=0.9,ru;q=0.8",
+}
+
+
+# ---------- сопоставление ключевых слов ----------
+
+def make_pattern(words):
+    parts = []
+    for w in words:
+        w = w.strip()
+        if not w:
+            continue
+        # гибкие пробелы и точки: "Ch. Engineer" == "Ch Engineer" == "Ch.Engineer"
+        esc = re.escape(w).replace(r"\ ", r"\s*").replace(r"\.", r"\.?")
+        parts.append(rf"(?<![\w/]){esc}(?![\w/])")
+    return re.compile("|".join(parts), re.I) if parts else None
+
+
+class Matcher:
+    def __init__(self, keywords, exclude, fleet=None):
+        self.inc = make_pattern(keywords)
+        self.exc = make_pattern(exclude or [])
+        self.fleet = make_pattern(fleet or [])
+
+    def __call__(self, text):
+        if not text or not self.inc or not self.inc.search(text):
+            return False
+        return not (self.exc and self.exc.search(text))
+
+    def is_fleet(self, text):
+        """Есть ли в тексте вакансии признак нужного флота (offshore, PSV, AHTS...)."""
+        return self.fleet is None or bool(text and self.fleet.search(text))
+
+
+# ---------- утилиты ----------
+
+def clean_url(url):
+    """Убираем трекинговые хвосты (?utm=..., #...) чтобы не было дублей."""
+    p = urlsplit(url)
+    query = "" if "linkedin.com" in p.netloc else p.query
+    return urlunsplit((p.scheme, p.netloc, p.path.rstrip("/") or "/", query, ""))
+
+
+def squash(text, limit=None):
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if limit and len(text) > limit:
+        text = text[: limit - 1].rstrip() + "…"
+    return text
+
+
+def get(url, **kw):
+    r = requests.get(url, headers=HEADERS, timeout=30, **kw)
+    r.raise_for_status()
+    return r
+
+
+# ---------- источник: LinkedIn (публичный гостевой поиск) ----------
+
+def search_linkedin(cfg, match):
+    jobs = []
+    hours = int(cfg.get("posted_within_hours", 24))
+    for q in cfg.get("queries", []):
+        for loc in cfg.get("locations", ["Worldwide"]):
+            url = (
+                "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
+                f"?keywords={quote_plus(q)}&location={quote_plus(loc)}"
+                f"&f_TPR=r{hours * 3600}&start=0"
+            )
+            try:
+                r = requests.get(url, headers=HEADERS, timeout=30)
+            except requests.RequestException as e:
+                print(f"[LinkedIn] ошибка сети: {e}")
+                continue
+            if r.status_code != 200:
+                print(f"[LinkedIn] '{q}' / {loc}: HTTP {r.status_code} (LinkedIn мог ограничить запросы)")
+                continue
+            soup = BeautifulSoup(r.text, "html.parser")
+            for card in soup.select("div.base-card") or soup.select("li"):
+                a = card.select_one("a.base-card__full-link, a[href*='/jobs/view/']")
+                title_el = card.select_one(".base-search-card__title, h3")
+                if not a or not title_el:
+                    continue
+                title = squash(title_el.get_text())
+                if not match(title):
+                    continue
+                company = card.select_one(".base-search-card__subtitle, h4")
+                location = card.select_one(".job-search-card__location")
+                when = card.select_one("time")
+                details = " · ".join(
+                    squash(x.get_text()) for x in (company, location, when) if x
+                )
+                jobs.append({
+                    "source": "LinkedIn",
+                    "title": title,
+                    "details": details,
+                    "url": clean_url(a["href"]),
+                })
+            time.sleep(2)
+    return jobs
+
+
+# ---------- источник: любой сайт (без привязки к разметке) ----------
+
+def card_text(a):
+    """Текст «карточки» вокруг ссылки: поднимаемся по родителям, пока текст короткий."""
+    node, best = a, a.get_text(" ")
+    for _ in range(4):
+        node = node.parent
+        if node is None or node.name in ("body", "html"):
+            break
+        t = node.get_text(" ")
+        if len(squash(t)) > 400:
+            break
+        best = t
+    return squash(best, 300)
+
+
+def search_rss(feed_url, site_name, match):
+    jobs = []
+    soup = BeautifulSoup(get(feed_url).content, "xml")
+    for item in soup.find_all(["item", "entry"]):
+        title = squash(item.title.get_text() if item.title else "")
+        link_el = item.find("link")
+        link = (link_el.get("href") or link_el.get_text()) if link_el else ""
+        desc_el = item.find(["description", "summary"])
+        desc = BeautifulSoup(desc_el.get_text(), "html.parser").get_text(" ") if desc_el else ""
+        if link and match(title + " " + desc[:200]) and match.is_fleet(title + " " + desc):
+            jobs.append({"source": site_name, "title": title,
+                         "details": squash(desc, 250), "url": clean_url(link.strip())})
+    return jobs
+
+
+def search_site(site, match):
+    name = site["name"]
+    jobs = []
+    for url in site.get("urls", []):
+        try:
+            r = get(url)
+        except requests.RequestException as e:
+            print(f"[{name}] не удалось открыть {url}: {e}")
+            continue
+        soup = BeautifulSoup(r.text, "html.parser")
+
+        # Если у сайта есть RSS — используем его тоже (надёжнее)
+        for link in soup.select("link[type='application/rss+xml'], link[type='application/atom+xml']"):
+            feed = urljoin(url, link.get("href", ""))
+            try:
+                jobs += search_rss(feed, name, match)
+            except Exception as e:  # noqa: BLE001
+                print(f"[{name}] RSS {feed}: {e}")
+
+        page_host = urlsplit(url).netloc
+        for a in soup.find_all("a", href=True):
+            href = a["href"].strip()
+            if href.startswith(("#", "mailto:", "tel:", "javascript:")):
+                continue
+            full = urljoin(url, href)
+            if urlsplit(full).netloc != page_host:
+                continue  # ссылки на чужие сайты (соцсети и т.п.) пропускаем
+            link_text = squash(a.get_text(" ") or a.get("title", ""))
+            if len(link_text) < 3 or not match(link_text):
+                continue
+            ctx = card_text(a)
+            if not match.is_fleet(link_text + " " + ctx + " " + full):
+                continue
+            jobs.append({
+                "source": name,
+                "title": squash(link_text, 120),
+                "details": ctx if ctx != link_text else "",
+                "url": clean_url(full),
+            })
+        if not jobs:
+            print(f"[{name}] {url}: подходящих ссылок не найдено "
+                  f"(страница {len(r.text)} байт; если сайт грузит вакансии через JavaScript, нужен другой подход)")
+    return jobs
+
+
+# ---------- Telegram ----------
+
+CHAT_FILE = os.path.join(HERE, "chat.json")
+_chat_id = None
+
+
+def get_chat_id(token):
+    """chat_id берём из переменной, из chat.json или из последнего сообщения боту."""
+    global _chat_id
+    if _chat_id:
+        return _chat_id
+    _chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not _chat_id and os.path.exists(CHAT_FILE):
+        with open(CHAT_FILE, encoding="utf-8") as f:
+            _chat_id = str(json.load(f).get("chat_id", ""))
+    if not _chat_id:
+        r = requests.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=30)
+        r.raise_for_status()
+        chats = [u["message"]["chat"]["id"] for u in r.json().get("result", []) if "message" in u]
+        if not chats:
+            sys.exit("Не знаю, кому писать: открой своего бота в Telegram, нажми Start "
+                     "(или напиши ему что угодно) и запусти снова.")
+        _chat_id = str(chats[-1])
+        with open(CHAT_FILE, "w", encoding="utf-8") as f:
+            json.dump({"chat_id": _chat_id}, f)
+        print(f"Запомнил chat_id из последнего сообщения боту")
+    return _chat_id
+
+
+def send_telegram(text):
+    token = os.environ.get("TELEGRAM_TOKEN", "").strip()
+    if not token:
+        sys.exit("Не задан TELEGRAM_TOKEN")
+    chat_id = get_chat_id(token)
+    for attempt in range(3):
+        r = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data={"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+                  "disable_web_page_preview": "true"},
+            timeout=30,
+        )
+        if r.status_code == 429:  # слишком часто — ждём, сколько скажет Telegram
+            time.sleep(r.json().get("parameters", {}).get("retry_after", 5) + 1)
+            continue
+        if not r.ok:
+            print(f"[Telegram] ошибка {r.status_code}: {r.text}")
+        return r.ok
+    return False
+
+
+def format_job(job):
+    e = html.escape
+    lines = [f"<b>{e(job['title'])}</b>"]
+    if job.get("details"):
+        lines.append(e(job["details"]))
+    lines.append(f"🔗 <a href=\"{e(job['url'], quote=True)}\">Открыть</a>  ·  {e(job['source'])}")
+    return "\n".join(lines)
+
+
+# ---------- память о уже отправленном ----------
+
+def load_seen():
+    try:
+        with open(SEEN_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_seen(seen):
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).isoformat()
+    seen = {k: v for k, v in seen.items() if v >= cutoff}
+    with open(SEEN_FILE, "w", encoding="utf-8") as f:
+        json.dump(seen, f, ensure_ascii=False, indent=0, sort_keys=True)
+
+
+# ---------- главное ----------
+
+def main():
+    dry = "--dry-run" in sys.argv
+    if "--test" in sys.argv:
+        ok = send_telegram("✅ Бот вакансий на связи. Ищу: Chief Engineer / Technical Superintendent, офшорный флот.")
+        sys.exit(0 if ok else 1)
+
+    with open(os.path.join(HERE, "config.yaml"), encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    match = Matcher(cfg.get("keywords", []), cfg.get("exclude", []), cfg.get("fleet"))
+
+    found = []
+    if cfg.get("linkedin", {}).get("enabled"):
+        found += search_linkedin(cfg["linkedin"], match)
+    for site in cfg.get("sites", []):
+        found += search_site(site, match)
+
+    # убираем дубли внутри одного запуска
+    unique = {}
+    for j in found:
+        unique.setdefault(j["url"], j)
+    found = list(unique.values())
+
+    seen = load_seen()
+    first_run = not seen
+    new = [j for j in found if j["url"] not in seen]
+    print(f"Найдено: {len(found)}, новых: {len(new)}")
+
+    if dry:
+        for j in new:
+            print("-", j["source"], "|", j["title"], "|", j["url"])
+        return
+
+    now = datetime.now(timezone.utc).isoformat()
+    limit = int(cfg.get("max_messages_per_run", 30))
+    if first_run and new:
+        send_telegram(f"🚀 Первый запуск: нашёл {len(new)} подходящих вакансий, "
+                      f"присылаю первые {min(limit, len(new))}. Дальше — только новые.")
+    sent = 0
+    for j in new:
+        if sent < limit:
+            if send_telegram(format_job(j)):
+                sent += 1
+                seen[j["url"]] = now
+            time.sleep(1.1)
+        elif first_run:
+            seen[j["url"]] = now  # при первом запуске не заваливаем старыми вакансиями
+        else:
+            break  # остальные пришлём в следующий запуск
+    save_seen(seen)
+    print(f"Отправлено: {sent}")
+
+
+if __name__ == "__main__":
+    main()
