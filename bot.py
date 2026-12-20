@@ -31,6 +31,7 @@ HEADERS = {
         "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     ),
     "Accept-Language": "en-US,en;q=0.9,ru;q=0.8",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
 
 
@@ -285,8 +286,37 @@ def save_seen(seen):
 
 # ---------- главное ----------
 
+def inspect(url):
+    """Диагностика: показать, что сайт отдаёт боту."""
+    r = requests.get(url, headers=HEADERS, timeout=30)
+    print("STATUS", r.status_code, "| final url:", r.url)
+    for k in ("content-type", "server", "cf-ray", "location"):
+        if k in r.headers:
+            print(f"{k}: {r.headers[k]}")
+    soup = BeautifulSoup(r.text, "html.parser")
+    for link in soup.select("link[type*='rss'], link[type*='atom']"):
+        print("FEED:", urljoin(url, link.get("href", "")))
+    print("TITLE:", squash(soup.title.get_text() if soup.title else ""))
+    print("---- LINKS ----")
+    for a in soup.find_all("a", href=True)[:200]:
+        print(squash(a.get_text(" "), 80), "=>", urljoin(url, a["href"]))
+    print("---- HTML (первые 6000 символов body) ----")
+    body = soup.body or soup
+    print(str(body)[:6000])
+
+
 def main():
+    if "--inspect" in sys.argv:
+        for u in sys.argv[sys.argv.index("--inspect") + 1:]:
+            print("=" * 30, u)
+            try:
+                inspect(u)
+            except Exception as e:  # noqa: BLE001
+                print("ERROR", e)
+        return
     dry = "--dry-run" in sys.argv
+    if not dry and not os.environ.get("TELEGRAM_TOKEN", "").strip():
+        sys.exit("Не задан TELEGRAM_TOKEN: добавь его в Settings → Secrets and variables → Actions")
     if "--test" in sys.argv:
         ok = send_telegram("✅ Бот вакансий на связи. Ищу: Chief Engineer / Technical Superintendent, офшорный флот.")
         sys.exit(0 if ok else 1)

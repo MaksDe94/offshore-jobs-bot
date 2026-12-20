@@ -1,0 +1,25 @@
+name: Диагностика сайтов
+
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: "Адреса через пробел"
+        required: true
+        default: "https://jobatsea.online/ https://jobatsea.online/rss/ https://maritime-zone.com/en/vacancies https://maritime-zone.com/en"
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python bot.py --inspect ${{ inputs.urls }}
