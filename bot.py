@@ -164,7 +164,8 @@ def search_rss(feed_url, site_name, match):
         link = (link_el.get("href") or link_el.get_text()) if link_el else ""
         desc_el = item.find(["description", "summary"])
         desc = BeautifulSoup(desc_el.get_text(), "html.parser").get_text(" ") if desc_el else ""
-        if link and match(title + " " + desc[:200]) and match.is_fleet(title + " " + desc):
+        title = re.sub(r"^\[[^\]]*\]\s*", "", title)  # убираем «[Full-time]»
+        if link and match(title) and match.is_fleet(title + " " + desc):
             jobs.append({"source": site_name, "title": title,
                          "details": squash(desc, 250), "url": clean_url(link.strip())})
     return jobs
