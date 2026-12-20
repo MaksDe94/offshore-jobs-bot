@@ -21,6 +21,8 @@ import requests
 import yaml
 from bs4 import BeautifulSoup
 
+from extract import extract
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEEN_FILE = os.path.join(HERE, "seen.json")
 KEEP_DAYS = 90
@@ -131,6 +133,8 @@ def search_linkedin(cfg, match):
                     "title": title,
                     "details": details,
                     "url": clean_url(a["href"]),
+                    "text": title,
+                    "fetch_details": True,
                 })
             time.sleep(6)
     return jobs
@@ -138,24 +142,29 @@ def search_linkedin(cfg, match):
 
 # ---------- источник: любой сайт (без привязки к разметке) ----------
 
-def card_text(a):
-    """Текст «карточки» вокруг ссылки: поднимаемся по родителям, пока текст короткий."""
-    node, best = a, a.get_text(" ")
-    for _ in range(4):
+def card_node(a, max_len=400, link_re=None):
+    """«Карточка» вокруг ссылки: поднимаемся по родителям, пока это одна вакансия."""
+    node, best = a, a
+    for _ in range(6):
         node = node.parent
         if node is None or node.name in ("body", "html"):
             break
-        # дошли до блока, где уже несколько разных ссылок — это список, а не одна карточка
-        if len({x.get("href") for x in node.find_all("a", href=True)}) > 1:
+        # дошли до блока, где уже несколько разных вакансий — это список, а не одна карточка
+        hrefs = {x.get("href", "").split("?")[0].rstrip("/") for x in node.find_all("a", href=True)
+                 if not link_re or link_re.search(x.get("href", ""))}
+        if len(hrefs) > (1 if link_re else 2):
             break
-        t = node.get_text(" ")
-        if len(squash(t)) > 400:
+        if len(squash(node.get_text(" "))) > max_len:
             break
-        best = t
-    return squash(best, 300)
+        best = node
+    return best
 
 
-def search_rss(feed_url, site_name, match):
+def card_text(a, max_len=400, link_re=None):
+    return squash(card_node(a, max_len, link_re).get_text(" "), 300)
+
+
+def search_rss(feed_url, site_name, match, whole_feed_fleet=False):
     jobs = []
     soup = BeautifulSoup(get(feed_url).content, "xml")
     for item in soup.find_all(["item", "entry"]):
@@ -165,19 +174,47 @@ def search_rss(feed_url, site_name, match):
         desc_el = item.find(["description", "summary"])
         desc = BeautifulSoup(desc_el.get_text(), "html.parser").get_text(" ") if desc_el else ""
         title = re.sub(r"^\[[^\]]*\]\s*", "", title)  # убираем «[Full-time]»
-        if link and match(title) and match.is_fleet(title + " " + desc):
+        if link and match(title) and (whole_feed_fleet or match.is_fleet(title + " " + desc)):
             jobs.append({"source": site_name, "title": title,
-                         "details": squash(desc, 250), "url": clean_url(link.strip())})
+                         "details": squash(desc, 250), "url": clean_url(link.strip()),
+                         "text": title + "\n" + desc, "fetch_details": True})
+    return jobs
+
+
+def search_lever(site, match):
+    """Карьерные сайты на Lever (например, Columbia Shipmanagement) — открытый JSON."""
+    jobs = []
+    host = "api.eu.lever.co" if site.get("eu") else "api.lever.co"
+    url = f"https://{host}/v0/postings/{site['lever']}?mode=json"
+    try:
+        data = get(url).json()
+    except Exception as e:  # noqa: BLE001
+        print(f"[{site['name']}] Lever: ошибка {e}")
+        return jobs
+    for p in data:
+        title = squash(p.get("text", ""))
+        cats = p.get("categories", {}) or {}
+        meta = " · ".join(x for x in (cats.get("department"), cats.get("team"),
+                                       cats.get("location"), cats.get("commitment")) if x)
+        desc = p.get("descriptionPlain", "") or ""
+        if match(title) and (site.get("offshore") or match.is_fleet(f"{title} {meta} {desc[:1500]}")):
+            jobs.append({"source": site["name"], "title": title, "details": meta,
+                         "url": clean_url(p.get("hostedUrl", "")), "text": f"{title}\n{meta}\n{desc}"})
+    print(f"[{site['name']}] Lever: всего {len(data)}, подходящих {len(jobs)}")
     return jobs
 
 
 def search_site(site, match):
+    if site.get("lever"):
+        return search_lever(site, match)
     name = site["name"]
     jobs = []
     link_re = re.compile(site["link_pattern"]) if site.get("link_pattern") else None
     for feed in site.get("rss", []):
+        fleet_ok = isinstance(feed, dict) and feed.get("offshore")
+        feed = feed["url"] if isinstance(feed, dict) else feed
         try:
-            got = search_rss(feed, name, match)
+            got = search_rss(feed, name, match, fleet_ok)
             print(f"[{name}] RSS {feed}: подходящих {len(got)}")
             jobs += got
         except Exception as e:  # noqa: BLE001
@@ -200,14 +237,23 @@ def search_site(site, match):
             if href.startswith(("#", "mailto:", "tel:", "javascript:")):
                 continue
             full = urljoin(url, href)
+            if site.get("strip_query"):
+                full = full.split("?")[0]
             if urlsplit(full).netloc != page_host:
                 continue  # ссылки на чужие сайты (соцсети и т.п.) пропускаем
             if link_re and not link_re.search(full):
                 continue  # не ссылка на вакансию (меню, разделы)
             link_text = squash(a.get_text(" ") or a.get("title", ""))
+            if site.get("match_card"):
+                # ссылка вида «Details & apply» — название берём из заголовка карточки
+                node = card_node(a, 800, link_re)
+                head = node.find(["h1", "h2", "h3", "h4", "strong"]) if node is not a else None
+                link_text = squash(head.get_text(" ") if head else node.get_text(" "), 120)
+                ctx = squash(re.sub(r"Details\s*&\s*apply|View Details|Apply now", " ", node.get_text(" "), flags=re.I), 300)
+            else:
+                ctx = card_text(a, 400, link_re)
             if len(link_text) < 3 or not match(link_text):
                 continue
-            ctx = card_text(a)
             if not whole_page_fleet and not match.is_fleet(link_text + " " + ctx + " " + full):
                 continue
             jobs.append({
@@ -215,8 +261,11 @@ def search_site(site, match):
                 "title": squash(link_text, 120),
                 "details": ctx if ctx != link_text else "",
                 "url": clean_url(full),
+                "text": link_text + "\n" + ctx,
+                "fetch_details": site.get("details", True),
             })
         print(f"[{name}] {url}: подходящих {len(jobs) - before}")
+        time.sleep(1)
     return jobs
 
 
@@ -270,11 +319,47 @@ def send_telegram(text):
     return False
 
 
+def page_text(url):
+    """Текст страницы вакансии (без меню, скриптов и подвала)."""
+    if "linkedin.com/jobs/view/" in url:
+        m = re.search(r"(\d{6,})$", url)
+        if not m:
+            return ""
+        url = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{m.group(1)}"
+    soup = BeautifulSoup(get(url).text, "html.parser")
+    for t in soup(["script", "style", "nav", "header", "footer", "noscript", "form"]):
+        t.decompose()
+    main = soup.find("main") or soup.find("article") or soup.select_one(".description__text") or soup.body or soup
+    return main.get_text("\n")[:8000]
+
+
+def enrich(job):
+    """Добавляем зарплату / дату посадки / контракт, если их удаётся найти."""
+    info = extract(job.get("text") or f"{job['title']} {job.get('details', '')}")
+    if job.get("fetch_details") and not (info.get("salary") and info.get("joining")):
+        try:
+            more = extract(page_text(job["url"]))
+            for k, v in more.items():
+                info.setdefault(k, v)
+        except Exception as e:  # noqa: BLE001
+            print(f"[детали] {job['url']}: {e}")
+        time.sleep(1)
+    job.update(info)
+    return job
+
+
 def format_job(job):
     e = html.escape
     lines = [f"<b>{e(job['title'])}</b>"]
-    if job.get("details"):
-        lines.append(e(job["details"]))
+    if job.get("salary"):
+        lines.append(f"💰 {e(job['salary'])}")
+    if job.get("joining"):
+        lines.append(f"📅 Посадка: {e(job['joining'])}")
+    if job.get("contract"):
+        lines.append(f"⏱ Контракт: {e(job['contract'])}")
+    details = job.get("details", "")
+    if details and details != job["title"]:
+        lines.append(e(squash(details, 250)))
     lines.append(f"🔗 <a href=\"{e(job['url'], quote=True)}\">Открыть</a>  ·  {e(job['source'])}")
     return "\n".join(lines)
 
@@ -305,6 +390,12 @@ def inspect(url):
     for k in ("content-type", "server", "cf-ray", "location"):
         if k in r.headers:
             print(f"{k}: {r.headers[k]}")
+    if "javascript" in r.headers.get("content-type", "") or url.endswith(".js"):
+        found = sorted(set(re.findall(r"""["'`]((?:https?:)?//[^"'`\s]{6,}|/api/[^"'`\s]*|/v\d/[^"'`\s]*)["'`]""", r.text)))
+        print("JS URLS:")
+        for f in found[:150]:
+            print("  ", f)
+        return
     soup = BeautifulSoup(r.text, "html.parser")
     for link in soup.select("link[type*='rss'], link[type*='atom']"):
         print("FEED:", urljoin(url, link.get("href", "")))
@@ -358,8 +449,10 @@ def main():
     print(f"Найдено: {len(found)}, новых: {len(new)}")
 
     if dry:
-        for j in new:
-            print("-", j["source"], "|", j["title"], "|", j["url"])
+        for j in new[:15]:
+            enrich(j)
+            print("-", j["source"], "|", j["title"], "|", j.get("salary", "—"), "|",
+                  j.get("joining", "—"), "|", j.get("contract", "—"), "|", j["url"])
         return
 
     now = datetime.now(timezone.utc).isoformat()
@@ -370,7 +463,7 @@ def main():
     sent = 0
     for j in new:
         if sent < limit:
-            if send_telegram(format_job(j)):
+            if send_telegram(format_job(enrich(j))):
                 sent += 1
                 seen[j["url"]] = now
             time.sleep(1.1)

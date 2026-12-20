@@ -70,6 +70,13 @@ fleet:
   - Seismic
   - Survey vessel
   - ROV
+  - oil-gas
+  - Oil & Gas
+  - Multi Cat
+  - Multicat
+  - Tug Supply
+  - Standby vessel
+  - MRV
 
 # Офшорные компании: вакансия Chief Engineer у них считается офшорной,
 # даже если в названии нет PSV/AHTS и т.п. (нужно в первую очередь для LinkedIn).
@@ -143,21 +150,78 @@ linkedin:
     - Worldwide
   posted_within_hours: 24
 
-# Обычные сайты: бот открывает страницу и берёт ссылки на вакансии, где в тексте есть нужная должность.
-# offshore: true — раздел целиком офшорный, отдельный признак офшора не требуется.
+# Сайты. Для каждого:
+#   rss         — RSS-ленты (самый надёжный способ);
+#   urls        — страницы со списком вакансий; бот берёт ссылки, где есть нужная должность;
+#   link_pattern — как выглядит адрес вакансии (чтобы не цеплять меню);
+#   offshore: true — раздел целиком офшорный, отдельный признак офшора не нужен;
+#   details: false — не открывать страницу вакансии за зарплатой/датой (сайт её не отдаёт).
 sites:
+  # --- доски вакансий ---
   - name: Job at Sea
     rss:
-      - https://jobatsea.online/rss/all/     # ~40 последних вакансий
+      - https://jobatsea.online/rss/all/
     link_pattern: "/job/\\d+/"
     urls:
       - https://jobatsea.online/
-    # Разделы (/jobs/Offshore/ и т.п.) сайт закрывает от ботов через Cloudflare, поэтому не используются.
+    details: false   # страницы вакансий закрыты Cloudflare
 
-  # maritime-zone.com закрыт защитой Cloudflare от ботов — автоматически не читается.
-  # - name: Maritime Zone
-  #   urls:
-  #     - https://maritime-zone.com/en/vacancies
+  - name: Maritime Union
+    rss:
+      - https://maritime-union.com/feed.xml
+    link_pattern: "/job/\\d+$"
+    urls:
+      - {url: "https://maritime-union.com/jobs/offshore", offshore: true}
+      - https://maritime-union.com/jobs/engine-officers
+
+  - name: SeaJobs
+    link_pattern: "/en/vacancy/\\d+/"
+    urls:
+      - https://seajobs.ru/en/vacancies
+
+  - name: Sea-man Crew
+    link_pattern: "/vac/\\d+/"
+    urls:
+      - https://crew.sea-man.org/vacancies/
+
+  - name: UkrCrewing
+    link_pattern: "/en/vacancy/\\d+"
+    strip_query: true
+    urls:
+      - https://ukrcrewing.com.ua/en/vacancy/
+
+  - name: Martide
+    link_pattern: "/en/jobs/[a-z0-9-]+-\\d+$"
+    match_card: true
+    urls:
+      - {url: "https://www.martide.com/en/jobs/offshore-vessels", offshore: true}
+      - https://www.martide.com/en/jobs
+
+  - name: SeaCareer
+    link_pattern: "/i\\d+/"
+    urls:
+      - https://www.seacareer.com/chief-engineer-jobs/
+
+  # --- крюинги и судоходные компании ---
+  - name: iPS Powerful People
+    link_pattern: "/vacancies/[^/]+/\\d{4}-\\d+/"
+    urls:
+      - https://ipspowerfulpeople.com/vacancies/
+
+  - name: BSM
+    rss:
+      - https://bsm.teamtailor.com/jobs.rss
+
+  - name: North Star Shipping (ERRV)
+    rss:
+      - {url: "https://careers.northstarshipping.co.uk/jobs.rss", offshore: true}
+
+  - name: Columbia Shipmanagement
+    lever: csmcy
+    eu: true
+
+  # Не подключаются автоматически (защита от ботов):
+  #   maritime-zone.com, crewell.net, worldwide-rs.com (WRS)
 
 # Сколько максимум сообщений присылать за один запуск
 max_messages_per_run: 30
