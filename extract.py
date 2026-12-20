@@ -23,8 +23,10 @@ JOIN_RE = re.compile(
 URGENT_RE = re.compile(r"\b(ASAP|urgent(?:ly)?|immediate(?:ly)?|срочно)\b", re.I)
 LOOSE_DATE_RE = re.compile(rf"(?:^|[–\-|,(]\s*)(\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{MONTHS})(?:\s+\d{{4}})?)", re.I)
 
+FULL_DATE_RE = re.compile(rf"\b(\d{{1,2}}\s+(?:{MONTHS})\s+20\d\d)", re.I)
+
 ROT_RE = re.compile(
-    r"(\d{1,2}\s?/\s?\d{1,2}\s?(?:weeks|wks|w|days|недел\w*)?"
+    r"((?<![\d/.])\d{1,2}\s?/\s?\d{1,2}(?![\d/.])\s?(?:weeks|wks|w|days|недел\w*)?"
     r"|(?:rotation|contract|duration|контракт|ротация)\s*[:\-–]?\s*(?:of\s+)?[+\-/±]*\s*\d{1,2}(?:\s?[-–+/]\s?\d{1,2})?\s?(?:weeks|wks|months|mos|days|недел\w*|мес\w*)"
     r"|\d{1,2}(?:\s?[-–]\s?\d{1,2})?\s?(?:weeks|months)\s+(?:on|contract|rotation))",
     re.I,
@@ -45,7 +47,7 @@ def extract(text):
     if m:
         out["joining"] = _clean(m.group(1))
     else:
-        m = URGENT_RE.search(text) or LOOSE_DATE_RE.search(text)
+        m = URGENT_RE.search(text) or LOOSE_DATE_RE.search(text) or FULL_DATE_RE.search(text)
         if m:
             out["joining"] = _clean(m.group(1))
     m = ROT_RE.search(text)

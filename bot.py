@@ -244,15 +244,24 @@ def search_site(site, match):
             if link_re and not link_re.search(full):
                 continue  # не ссылка на вакансию (меню, разделы)
             link_text = squash(a.get_text(" ") or a.get("title", ""))
+            full_text = link_text
+            if len(link_text) > 90:
+                lines = [squash(x) for x in a.get_text("\n").split("\n") if squash(x)]
+                link_text = lines[0] if lines else link_text
             if site.get("match_card"):
                 # ссылка вида «Details & apply» — название берём из заголовка карточки
                 node = card_node(a, 800, link_re)
                 head = node.find(["h1", "h2", "h3", "h4", "strong"]) if node is not a else None
-                link_text = squash(head.get_text(" ") if head else node.get_text(" "), 120)
+                if head:
+                    link_text = squash(head.get_text(" "), 120)
+                else:
+                    lines = [squash(x) for x in node.get_text("\n").split("\n") if squash(x)]
+                    link_text = squash(lines[0] if lines else "", 120)
+                full_text = link_text
                 ctx = squash(re.sub(r"Details\s*&\s*apply|View Details|Apply now", " ", node.get_text(" "), flags=re.I), 300)
             else:
                 ctx = card_text(a, 400, link_re)
-            if len(link_text) < 3 or not match(link_text):
+            if len(link_text) < 3 or not match(full_text):
                 continue
             if not whole_page_fleet and not match.is_fleet(link_text + " " + ctx + " " + full):
                 continue
@@ -261,7 +270,7 @@ def search_site(site, match):
                 "title": squash(link_text, 120),
                 "details": ctx if ctx != link_text else "",
                 "url": clean_url(full),
-                "text": link_text + "\n" + ctx,
+                "text": full_text + "\n" + ctx,
                 "fetch_details": site.get("details", True),
             })
         print(f"[{name}] {url}: подходящих {len(jobs) - before}")
@@ -391,7 +400,7 @@ def inspect(url):
         if k in r.headers:
             print(f"{k}: {r.headers[k]}")
     if "javascript" in r.headers.get("content-type", "") or url.endswith(".js"):
-        found = sorted(set(re.findall(r"""["'`]((?:https?:)?//[^"'`\s]{6,}|/api/[^"'`\s]*|/v\d/[^"'`\s]*)["'`]""", r.text)))
+        found = sorted(set(re.findall(r"""["'`]((?:https?:)?//[^"'`\s]{6,}|[^"'`\s]*api[^"'`\s]*|[^"'`\s]*assets/[^"'`\s]+\.js|/v\d/[^"'`\s]*)["'`]""", r.text)))
         print("JS URLS:")
         for f in found[:150]:
             print("  ", f)
