@@ -71,21 +71,31 @@ linkedin:
   queries:
     - Chief Engineer offshore
     - Chief Engineer DP2
-    - Chief Engineer AHTS
-    - Chief Engineer PSV
     - Technical Superintendent offshore
   locations:
     - Worldwide
   posted_within_hours: 24
 
-# Обычные сайты: бот открывает страницу и берёт все ссылки, где в тексте есть ключевые слова.
+# Обычные сайты: бот открывает страницу и берёт ссылки на вакансии, где в тексте есть нужная должность.
+# offshore: true — раздел целиком офшорный, отдельный признак офшора не требуется.
 sites:
   - name: Job at Sea
+    link_pattern: "/job/\\d+/"
     urls:
       - https://jobatsea.online/
-  - name: Maritime Zone
-    urls:
-      - https://maritime-zone.com/en/vacancies
+      - https://jobatsea.online/jobs/Engine_Officers/
+      - https://jobatsea.online/jobs/On_shore/
+      - {url: "https://jobatsea.online/jobs/Offshore/", offshore: true}
+      - {url: "https://jobatsea.online/jobs/Oil_Gas_Jobs/", offshore: true}
+      - {url: "https://jobatsea.online/jobs/Drilling/", offshore: true}
+      - {url: "https://jobatsea.online/jobs/oc/", offshore: true}
+      - {url: "https://jobatsea.online/jobs/srd/", offshore: true}
+      - {url: "https://jobatsea.online/jobs/owf/", offshore: true}
+
+  # maritime-zone.com закрыт защитой Cloudflare от ботов — автоматически не читается.
+  # - name: Maritime Zone
+  #   urls:
+  #     - https://maritime-zone.com/en/vacancies
 
 # Сколько максимум сообщений присылать за один запуск
 max_messages_per_run: 30

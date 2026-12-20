@@ -128,7 +128,7 @@ def search_linkedin(cfg, match):
                     "details": details,
                     "url": clean_url(a["href"]),
                 })
-            time.sleep(2)
+            time.sleep(6)
     return jobs
 
 
@@ -140,6 +140,9 @@ def card_text(a):
     for _ in range(4):
         node = node.parent
         if node is None or node.name in ("body", "html"):
+            break
+        # дошли до блока, где уже несколько разных ссылок — это список, а не одна карточка
+        if len({x.get("href") for x in node.find_all("a", href=True)}) > 1:
             break
         t = node.get_text(" ")
         if len(squash(t)) > 400:
@@ -166,21 +169,18 @@ def search_rss(feed_url, site_name, match):
 def search_site(site, match):
     name = site["name"]
     jobs = []
-    for url in site.get("urls", []):
+    link_re = re.compile(site["link_pattern"]) if site.get("link_pattern") else None
+    for entry in site.get("urls", []):
+        # url может быть строкой или {url: ..., offshore: true} — для разделов, где всё и так офшор
+        url = entry["url"] if isinstance(entry, dict) else entry
+        whole_page_fleet = isinstance(entry, dict) and entry.get("offshore")
+        before = len(jobs)
         try:
             r = get(url)
         except requests.RequestException as e:
             print(f"[{name}] не удалось открыть {url}: {e}")
             continue
         soup = BeautifulSoup(r.text, "html.parser")
-
-        # Если у сайта есть RSS — используем его тоже (надёжнее)
-        for link in soup.select("link[type='application/rss+xml'], link[type='application/atom+xml']"):
-            feed = urljoin(url, link.get("href", ""))
-            try:
-                jobs += search_rss(feed, name, match)
-            except Exception as e:  # noqa: BLE001
-                print(f"[{name}] RSS {feed}: {e}")
 
         page_host = urlsplit(url).netloc
         for a in soup.find_all("a", href=True):
@@ -190,11 +190,13 @@ def search_site(site, match):
             full = urljoin(url, href)
             if urlsplit(full).netloc != page_host:
                 continue  # ссылки на чужие сайты (соцсети и т.п.) пропускаем
+            if link_re and not link_re.search(full):
+                continue  # не ссылка на вакансию (меню, разделы)
             link_text = squash(a.get_text(" ") or a.get("title", ""))
             if len(link_text) < 3 or not match(link_text):
                 continue
             ctx = card_text(a)
-            if not match.is_fleet(link_text + " " + ctx + " " + full):
+            if not whole_page_fleet and not match.is_fleet(link_text + " " + ctx + " " + full):
                 continue
             jobs.append({
                 "source": name,
@@ -202,9 +204,7 @@ def search_site(site, match):
                 "details": ctx if ctx != link_text else "",
                 "url": clean_url(full),
             })
-        if not jobs:
-            print(f"[{name}] {url}: подходящих ссылок не найдено "
-                  f"(страница {len(r.text)} байт; если сайт грузит вакансии через JavaScript, нужен другой подход)")
+        print(f"[{name}] {url}: подходящих {len(jobs) - before}")
     return jobs
 
 
