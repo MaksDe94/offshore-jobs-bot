@@ -268,8 +268,19 @@ def handle(msg):
         reply(chat, "Не понял команду. /help — список команд.")
 
 
+def skip_old_updates():
+    """Пропускаем сообщения, которые пришли, пока бот был выключен (чтобы не отвечать на старое)."""
+    try:
+        r = requests.get(f"{API}/getUpdates", params={"offset": -1, "timeout": 0}, timeout=30).json()
+        res = r.get("result", [])
+        return res[-1]["update_id"] + 1 if res else None
+    except Exception as e:  # noqa: BLE001
+        log("skip_old_updates:", e)
+        return None
+
+
 def poll():
-    offset = None
+    offset = skip_old_updates()
     while True:
         try:
             r = requests.get(f"{API}/getUpdates",
