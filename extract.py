@@ -50,7 +50,14 @@ def extract(text):
         m = URGENT_RE.search(text) or LOOSE_DATE_RE.search(text) or FULL_DATE_RE.search(text)
         if m:
             out["joining"] = _clean(m.group(1))
-    m = ROT_RE.search(text)
-    if m:
-        out["contract"] = _clean(m.group(1))
+    for m in ROT_RE.finditer(text):
+        val = m.group(1)
+        nums = re.fullmatch(r"(\d{1,2})\s?/\s?(\d{1,2})", val.strip())
+        if nums and nums.group(1) != nums.group(2):
+            # «25/11» без единиц — скорее дата; «28/28», «4/4» — ротация
+            before = text[max(0, m.start() - 25):m.start()].lower()
+            if not re.search(r"rotation|rota|ротац|schedule|swing", before):
+                continue
+        out["contract"] = _clean(val)
+        break
     return out

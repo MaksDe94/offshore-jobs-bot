@@ -256,7 +256,14 @@ def search_site(site, match):
                     link_text = squash(head.get_text(" "), 120)
                 else:
                     lines = [squash(x) for x in node.get_text("\n").split("\n") if squash(x)]
-                    link_text = squash(lines[0] if lines else "", 120)
+                    link_text = lines[0] if lines else ""
+                    # «Chief Engineer» + «- Offshore Vessel» на соседней строке
+                    for extra in lines[1:3]:
+                        if extra.startswith(("-", "–", "|")) or (len(link_text) < 25 and not re.match(r"^(in\s+\d|\d)", extra)):
+                            link_text = f"{link_text} {extra}"
+                        else:
+                            break
+                    link_text = squash(link_text, 120)
                 full_text = link_text
                 ctx = squash(re.sub(r"Details\s*&\s*apply|View Details|Apply now", " ", node.get_text(" "), flags=re.I), 300)
             else:
