@@ -345,6 +345,9 @@ ANY_RANK = re.compile(r"\b(master|captain|officer|mate|engineer|eto|electrician|
                       r"fitter|cook|steward|wiper|cadet|dpo|crane|superintendent|механик|капитан|помощник)\b", re.I)
 
 
+TG_SPAM = None  # заполняется из config.yaml (tg_spam)
+
+
 def tg_segments(text):
     """Пост-подборка («HOT JOBS», «=== ... ===») → отдельные вакансии.
     Режем по разделителям и пустым строкам; абзац-список («▪️ Chief Engineer | LPG — $12,000»
@@ -378,6 +381,8 @@ def search_telegram(site, match):
             br.replace_with("\n")
         # «𝗖𝗛𝗜𝗘𝗙 𝗘𝗡𝗚𝗜𝗡𝗘𝗘𝗥» (жирный шрифт из Unicode) → обычные буквы
         raw = unicodedata.normalize("NFKC", body.get_text(""))
+        if TG_SPAM and TG_SPAM.search(raw + " " + hrefs):
+            continue  # реклама / скам
         segs = tg_segments(raw)
         hit = [g for g in segs if match(g) and (site.get("offshore") or match.is_fleet(g))]
         if not hit:
@@ -835,6 +840,8 @@ def load_config():
 
 
 def make_matcher(cfg):
+    global TG_SPAM
+    TG_SPAM = make_pattern(cfg.get("tg_spam") or [])
     ign = cfg.get("ignore_contacts", {}) or {}
     CONTACT_IGNORE["domains"] = [d.lower() for d in ign.get("domains", [])]
     CONTACT_IGNORE["tg"] = [t.lower().lstrip("@") for t in ign.get("telegram", [])] + \

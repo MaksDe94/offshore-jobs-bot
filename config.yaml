@@ -296,9 +296,6 @@ sites:
   - name: "TG: Alpha Crew"
     telegram: ALPHACREW
 
-  - name: "TG: Sea Format"
-    telegram: Sea_format
-
   - name: "TG: CV Crew"
     telegram: cvcrewcom
 
@@ -324,6 +321,17 @@ ignore_contacts:
             ukrcrewing.com.ua, seacareer.com, linkedin.com, teamtailor.com, workable.com,
             talent-soft.com, lever.co, google.com, crewell.net, osmaportal.com, ojcrew.com]
   telegram: [seajobs, martide, jobatsea]
+
+# Рекламные/скам-посты в Telegram-каналах: если в посте есть что-то из этого — пропускаем целиком
+tg_spam:
+  - seaformat
+  - SeaformatBot
+  - START FREE
+  - COMPLETE YOUR PROFILE
+  - CAREER ASSISTANT
+  - registration fee
+  - processing fee
+  - visa fee
 
 # Сколько максимум сообщений присылать за один запуск
 max_messages_per_run: 30
