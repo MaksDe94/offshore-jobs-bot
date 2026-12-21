@@ -5,9 +5,10 @@
 
 **Источники:** LinkedIn, jobatsea.online, maritime-union.com, seajobs.ru, crew.sea-man.org,
 ukrcrewing.com.ua, martide.com, seacareer.com, iPS Powerful People, BSM, North Star Shipping (ERRV),
-Columbia Shipmanagement.
+Columbia Shipmanagement, Bourbon, DOF, POSH, OSM Thome, crewell.net,
+Telegram-каналы Job at Sea (Offshore) и Alpha Crew.
 
-**Не подключаются** (закрыты от ботов): maritime-zone.com, crewell.net, WRS, OSM Thome (их вакансии
+**Не подключаются** (закрыты от ботов): maritime-zone.com, WRS (их вакансии
 обычно дублируются на jobatsea и maritime-union).
 
 Диагностика сайта: вкладка Actions → «Диагностика сайтов» → Run workflow → указать адрес.

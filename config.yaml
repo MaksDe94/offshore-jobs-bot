@@ -233,20 +233,33 @@ sites:
     rss:
       - {url: "https://kuokmaritimegroup.teamtailor.com/jobs.rss", offshore: true}
 
+  - name: OSM Thome
+    osma: https://maritime.osmaportal.com
+    base: https://jobs.osmthome.com
+
+  - name: Crewell
+    crewell: true
+    pages: 2
+    # страницы офшорных вакансий C/E — с них берётся блок «More Vacancies for Chief Engineer on Offshore fleet»
+    crewell_anchors: [431206, 470746]
+
   # --- Telegram-каналы с вакансиями (публичные) ---
   - name: "TG: Job at Sea | Offshore fleet"
     telegram: offshorevacancies
     offshore: true
 
+  - name: "TG: Alpha Crew"
+    telegram: ALPHACREW
+
   # Не подключаются автоматически (защита от ботов или нет открытого списка):
   #   Solstad, Tidewater (их вакансии публикуются на maritime-union и ukrcrewing),
-  #   maritime-zone.com, crewell.net, worldwide-rs.com (WRS)
+  #   maritime-zone.com, worldwide-rs.com (WRS)
 
 # Чьи контакты не показывать в «📞 Контакты» (сами сайты-агрегаторы и их поддержка)
 ignore_contacts:
   domains: [seajobs.ru, martide.com, maritime-union.com, jobatsea.online, sea-man.org,
             ukrcrewing.com.ua, seacareer.com, linkedin.com, teamtailor.com, workable.com,
-            talent-soft.com, lever.co, google.com]
+            talent-soft.com, lever.co, google.com, crewell.net, osmaportal.com]
   telegram: [seajobs, martide, jobatsea]
 
 # Сколько максимум сообщений присылать за один запуск

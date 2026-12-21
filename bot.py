@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus, urljoin, urlsplit, urlunsplit
 
@@ -286,15 +287,109 @@ def search_telegram(site, match):
         if not body:
             continue
         hrefs = " ".join(a["href"] for a in body.find_all("a", href=True))
-        text = body.get_text("\n") + "\n" + hrefs
+        # «𝗖𝗛𝗜𝗘𝗙 𝗘𝗡𝗚𝗜𝗡𝗘𝗘𝗥» (жирный шрифт из Unicode) → обычные буквы
+        text = unicodedata.normalize("NFKC", body.get_text("\n")) + "\n" + hrefs
         if not match(text) or not (site.get("offshore") or match.is_fleet(text)):
             continue
-        lines = [squash(x) for x in body.get_text("\n").split("\n") if squash(x)]
+        lines = [squash(x) for x in unicodedata.normalize("NFKC", body.get_text("\n")).split("\n") if squash(x)]
         title = next((x for x in lines if match(x)), lines[0] if lines else "")
         jobs.append({"source": site["name"], "title": squash(title, 120),
                      "details": squash(" ".join(lines), 300),
                      "url": f"https://t.me/{msg['data-post']}", "text": text, "fetch_details": False})
     print(f"[{site['name']}] Telegram @{ch}: подходящих {len(jobs)}")
+    return jobs
+
+
+def search_osma(site, match):
+    """Сайты вакансий на платформе OSMA (OSM Thome): открытый JSON со всеми вакансиями."""
+    portal = site["osma"].rstrip("/")
+    r = requests.get(f"{portal}/api/jobs", params={"_raw": 1, "filters": "{}"},
+                     headers={**HEADERS, "Accept": "application/json", "X-Job-Portal": "yes"}, timeout=60)
+    r.raise_for_status()
+    data = r.json().get("data", [])
+    jobs = []
+    for p in data:
+        if not p.get("is_active", True) or p.get("is_expired"):
+            continue
+        title = squash(p.get("name", ""))
+        labels = lambda k: ", ".join(x.get("label", "") for x in p.get(k) or [] if x.get("label"))
+        types, loc = labels("types"), labels("locations")
+        desc = BeautifulSoup(p.get("description") or "", "html.parser").get_text("\n")
+        meta_bits = [types, loc, labels("employment_types")]
+        if p.get("deadline_asap"):
+            meta_bits.append("ASAP")
+        elif p.get("deadline"):
+            meta_bits.append(f"приём заявок до {p['deadline'][:10]}")
+        meta = " · ".join(x for x in meta_bits if x)
+        if not match(title) or not (site.get("offshore") or match.is_fleet(f"{title} {types} {desc[:1500]}")):
+            continue
+        offices = labels("manning_offices")
+        cont = [c.get("email") for c in p.get("contact_persons") or [] if c.get("email")]
+        text = f"{title}\n{meta}\n{desc}\n" + " ".join(cont)
+        if p.get("deadline_asap"):
+            text += "\nJoining: ASAP"
+        jobs.append({"source": site["name"], "title": title, "details": meta,
+                     "company": site.get("company", site["name"]), "location": loc,
+                     "url": p.get("url") or f"{site.get('base', portal)}/jobs/{p['id']}",
+                     "text": text, "fetch_details": False,
+                     **({"contacts": "офисы: " + offices} if offices and not cont else {})})
+    print(f"[{site['name']}] OSMA: всего {len(data)}, подходящих {len(jobs)}")
+    return jobs
+
+
+CREWELL_LINK = re.compile(r"/en/vacancies/(\d+)/?$")
+
+
+def _crewell_cards(html_text, base):
+    """Карточки вакансий Crewell: «Chief Engineer on AHTS» + зарплата / дата / срок."""
+    soup = BeautifulSoup(html_text, "html.parser")
+    for a in soup.find_all("a", href=CREWELL_LINK):
+        title = squash(a.get_text(" "))
+        if not title or "Details" in title:
+            continue
+        ctx = card_text(a, 400, CREWELL_LINK)
+        ctx = squash(re.sub(r"Compare|View comparison \(\s*\)\s*»|Details\s*»", " ", ctx))
+        ctx = re.sub(r"\s*Vacancy ID:\s*\d+\s*(\d\d\.\d\d\.20\d\d)?[\s\d:]*$",
+                     lambda m: f" · опубликовано {m.group(1)}" if m.group(1) else "", ctx)
+        yield title, ctx, clean_url(urljoin(base, a["href"]))
+
+
+def search_crewell(site, match):
+    """crewell.net: свежие вакансии из общего списка + блок «More Vacancies for Chief Engineer
+    on Offshore fleet» со страницы любой офшорной вакансии C/E (гостям фильтр поиска недоступен)."""
+    base = "https://crewell.net"
+    found, anchors = {}, list(site.get("crewell_anchors", []))
+
+    def take(html_text, offshore_block=False):
+        for title, ctx, url in _crewell_cards(html_text, base):
+            if url in found or not match(title):
+                continue
+            if not (offshore_block or match.is_fleet(f"{title} {ctx}")):
+                continue
+            found[url] = {"source": site["name"], "title": title, "details": ctx, "url": url,
+                          "text": f"{title}\n{ctx.replace('Join date:', 'Joining:')}", "fetch_details": False}
+
+    for page in range(1, int(site.get("pages", 2)) + 1):
+        try:
+            take(get(f"{base}/en/vacancies/?page={page}").text)
+        except requests.RequestException as e:
+            print(f"[{site['name']}] список, стр. {page}: {e}")
+        time.sleep(1)
+    # якорь — свежая офшорная вакансия C/E из списка (если есть), затем из config.yaml
+    anchors = [u for u in found if "chief engineer" in found[u]["title"].lower()][:1] + \
+              [f"{base}/en/vacancies/{a}/" for a in anchors]
+    for url in anchors:
+        try:
+            h = get(url).text
+        except requests.RequestException as e:
+            print(f"[{site['name']}] якорь {url}: {e}")
+            continue
+        i = h.find("More Vacancies")
+        if i > 0 and "Offshore fleet" in h[i:i + 600]:
+            take(h[i:], offshore_block=True)
+            break
+    jobs = list(found.values())
+    print(f"[{site['name']}] Crewell: подходящих {len(jobs)}")
     return jobs
 
 
@@ -305,6 +400,10 @@ def search_site(site, match):
         return search_workable(site, match)
     if site.get("telegram"):
         return search_telegram(site, match)
+    if site.get("osma"):
+        return search_osma(site, match)
+    if site.get("crewell"):
+        return search_crewell(site, match)
     name = site["name"]
     jobs = []
     link_re = re.compile(site["link_pattern"]) if site.get("link_pattern") else None
