@@ -1,2 +1,8 @@
-__pycache__/
 *.pyc
+__pycache__/
+cv.json
+cv.pdf
+fleetcheck.json
+jobs.json
+letter.json
+settings.json

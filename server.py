@@ -9,6 +9,7 @@
 Запуск: TELEGRAM_TOKEN=... DATA_DIR=/opt/jobbot/data python server.py
 """
 import contextlib
+import html
 import io
 import json
 import os
@@ -20,6 +21,9 @@ from datetime import datetime, timezone
 
 import requests
 
+import re
+
+import apply
 import bot
 import tracker
 
@@ -51,9 +55,11 @@ HELP = (
     "/saved — сохранённые вакансии ⭐\n"
     "/applied — куда отправил CV ✉️\n"
     "/minsalary 300 — не присылать дешевле $300/сутки (0 — выключить)\n"
-    "/update — сразу подтянуть обновления бота\n\n"
-    "Под каждой вакансией кнопки: ⭐ Сохранить, ✉️ Отправил CV, 🚫 Не интересно. "
-    "Повторное нажатие отменяет."
+    "/update — сразу подтянуть обновления бота\n"
+    "/letter — текст письма для отклика (1-я строка — тема)\n"
+    "/cv — какое CV прикладываю (новое — просто пришли PDF)\n\n"
+    "Под каждой вакансией кнопки: ⭐ Сохранить, ✉️ Отправил CV, 🚫 Не интересно "
+    "(повторное нажатие отменяет), а если в вакансии есть почта — 📧 Откликнуться."
 )
 
 
@@ -158,6 +164,8 @@ def handle_button(cb):
         tg("answerCallbackQuery", callback_query_id=cb_id)
         return
     action, _, jid = (cb.get("data") or "").partition(":")
+    if action in ("r", "rs", "rd", "rc"):
+        return handle_apply(cb_id, chat, msg, action, jid)
     flag = {"s": "saved", "a": "applied", "h": "hidden"}.get(action)
     rec, on = tracker.toggle(jid, flag) if flag else (None, False)
     if rec is None:
@@ -179,6 +187,75 @@ def handle_button(cb):
            parse_mode="HTML", disable_web_page_preview="true", reply_markup=kb)
     else:
         tg("editMessageReplyMarkup", chat_id=chat, message_id=mid, reply_markup=kb)
+
+
+def handle_apply(cb_id, chat, msg, action, data):
+    """📧 Откликнуться → предпросмотр → отправить / в черновики / отмена."""
+    jid, _, idx = data.partition(":")
+    rec = tracker.get(jid)
+    if rec is None:
+        tg("answerCallbackQuery", callback_query_id=cb_id, text="Эта вакансия уже не хранится.")
+        return
+    to_list = apply.emails(rec)
+    mid = msg.get("message_id")
+    if action == "r":
+        problems = apply.setup_problems()
+        if problems:
+            tg("answerCallbackQuery", callback_query_id=cb_id, text="Сначала настрой отклик")
+            reply(chat, "📧 Для отклика не хватает:\n• " + "\n• ".join(problems) + "\n\n/letter — как задать текст письма")
+            return
+        tg("answerCallbackQuery", callback_query_id=cb_id)
+        tg("sendMessage", chat_id=chat, text=apply.preview(rec, to_list), parse_mode="HTML",
+           disable_web_page_preview="true", reply_markup=apply.keyboard(jid, to_list),
+           reply_to_message_id=mid)
+        return
+    if action == "rc":
+        tg("answerCallbackQuery", callback_query_id=cb_id, text="Отменено")
+        tg("deleteMessage", chat_id=chat, message_id=mid)
+        return
+    i = int(idx) if idx.isdigit() else 0
+    if i >= len(to_list):
+        tg("answerCallbackQuery", callback_query_id=cb_id, text="Адрес не найден")
+        return
+    to = to_list[i]
+    tg("answerCallbackQuery", callback_query_id=cb_id, text="Отправляю…" if action == "rs" else "Создаю черновик…")
+    try:
+        if action == "rs":
+            apply.send(rec, to)
+            tracker.mark(jid, "applied", applied_to=to)
+            done = f"✅ Отправлено на {to} с твоей почты. Отметил «CV отправлено» — список: /applied"
+        else:
+            apply.draft(rec, to)
+            done = f"📝 Черновик для {to} лежит в Gmail → «Черновики». Проверь и отправь оттуда."
+    except Exception as e:  # noqa: BLE001
+        log("отклик:", e)
+        hint = (" Проверь пароль приложения (GMAIL_APP_PASSWORD)." if "auth" in str(e).lower()
+                or "credentials" in str(e).lower() or "535" in str(e) else "")
+        tg("editMessageText", chat_id=chat, message_id=mid, text=f"⚠️ Не получилось: {str(e)[:200]}.{hint}")
+        return
+    tg("editMessageText", chat_id=chat, message_id=mid, text=done)
+    # обновляем кнопки под самой вакансией (✅ CV отправлено)
+    orig = (msg.get("reply_to_message") or {}).get("message_id")
+    if orig and action == "rs":
+        tg("editMessageReplyMarkup", chat_id=chat, message_id=orig, reply_markup=tracker.keyboard(jid, tracker.get(jid)))
+
+
+def save_document(chat, doc):
+    """PDF, присланный боту, — это новое CV для откликов."""
+    name = doc.get("file_name") or "CV.pdf"
+    if doc.get("mime_type") != "application/pdf" and not name.lower().endswith(".pdf"):
+        reply(chat, "Пришли CV в формате PDF.")
+        return
+    info = tg("getFile", file_id=doc["file_id"]).get("result") or {}
+    if not info.get("file_path"):
+        reply(chat, "Не смог скачать файл из Telegram, попробуй ещё раз.")
+        return
+    r = requests.get(f"https://api.telegram.org/file/bot{TOKEN}/{info['file_path']}", timeout=60)
+    r.raise_for_status()
+    apply.save_cv(r.content, name)
+    left = [p for p in apply.setup_problems() if "CV" not in p]
+    reply(chat, f"📎 Сохранил CV: {name} ({len(r.content) // 1024} КБ). Буду прикладывать его к откликам."
+          + ("\nЕщё не хватает: " + "; ".join(left) if left else "\n✅ Отклик готов: жми 📧 под вакансией."))
 
 
 def scheduler():
@@ -242,7 +319,7 @@ def ago(dt):
 def handle(msg):
     chat = msg.get("chat", {}).get("id")
     text = (msg.get("text") or "").strip()
-    if not chat or not text:
+    if not chat or not (text or msg.get("document")):
         return
     owner = owner_id()
     if not owner:
@@ -253,7 +330,12 @@ def handle(msg):
         reply(chat, "Это личный бот, команды принимаются только от владельца.")
         return
 
-    cmd, _, arg = text.partition(" ")
+    if msg.get("document"):
+        save_document(chat, msg["document"])
+        return
+
+    m = re.match(r"(\S+)\s*(.*)", text, re.S)
+    cmd, arg = m.group(1), m.group(2)
     cmd = cmd.split("@")[0].lower()
     arg = arg.strip()
     st = bot.load_settings()
@@ -356,6 +438,29 @@ def handle(msg):
         reply(chat, f"💰 Буду пропускать вакансии дешевле ${v}/сутки (≈ ${v * 30}/мес). "
                     "Вакансии без указанной зарплаты присылаю всегда." if v else "💰 Фильтр по зарплате выключен.")
 
+    elif cmd == "/letter":
+        if not arg:
+            letter = apply.load_letter()
+            cur = (f"Сейчас:\n<b>Тема:</b> {html.escape(letter['subject'])}\n\n{html.escape(letter['body'])}"
+                   if letter.get("body") else "Текст письма ещё не задан.")
+            reply(chat, "✉️ <b>Письмо для отклика</b>\n\n" + cur + "\n\n"
+                  "Чтобы поменять — одним сообщением:\n<code>/letter Тема письма\nТекст письма…</code>\n"
+                  "Первая строка — тема, остальное — текст. Фразу «I am applying for a Chief Engineer position.» "
+                  "бот сам дополнит судном и ссылкой на вакансию.")
+            return
+        subject, _, body = arg.partition("\n")
+        if not body.strip():
+            reply(chat, "Нужно минимум две строки: первая — тема, дальше — текст письма.")
+            return
+        apply.save_letter(subject, body)
+        left = [p for p in apply.setup_problems() if "письма" not in p]
+        reply(chat, "✅ Сохранил письмо. Тема: " + html.escape(subject.strip())
+              + ("\nЕщё не хватает: " + "; ".join(left) if left else "\n✅ Отклик готов: жми 📧 под вакансией."))
+
+    elif cmd == "/cv":
+        reply(chat, (f"📎 CV: {html.escape(apply.cv_name())}. Чтобы заменить — пришли новый PDF в этот чат."
+                     if apply.has_cv() else "CV ещё нет — пришли PDF файлом в этот чат."))
+
     elif cmd == "/status":
         errs = state["last_errors"]
         jobs = tracker.load()
@@ -374,6 +479,8 @@ def handle(msg):
               + (f"🚧 Не пускают сервер: {', '.join(state['blocked'])}\n" if state.get("blocked") else "")
               + ("⏸ На паузе\n" if st.get("paused") else "")
               + (f"💰 Фильтр: от ${st['min_salary_day']}/сутки\n" if st.get("min_salary_day") else "")
+              + ("📧 Отклик: готов\n" if not apply.setup_problems() else
+                 "📧 Отклик: не хватает — " + "; ".join(apply.setup_problems()) + "\n")
               + ("⚠️ Проблемы:\n" + "\n".join(e[:120] for e in errs[:8]) if errs else "✅ Все сайты ответили"))
 
     else:
@@ -426,6 +533,8 @@ def main():
         {"command": "saved", "description": "Сохранённые вакансии"},
         {"command": "applied", "description": "Куда отправил CV"},
         {"command": "minsalary", "description": "Минимальная зарплата"},
+        {"command": "letter", "description": "Текст письма для отклика"},
+        {"command": "cv", "description": "CV для откликов"},
         {"command": "status", "description": "Состояние бота"},
         {"command": "update", "description": "Обновить бота"},
         {"command": "help", "description": "Помощь"},

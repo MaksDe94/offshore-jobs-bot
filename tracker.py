@@ -78,7 +78,28 @@ def keyboard(jid, rec=None):
         ], [
             {"text": "🚫 Не интересно", "callback_data": f"h:{jid}"},
         ]]
+        import apply  # здесь, чтобы не было циклического импорта
+        if apply.emails(rec):
+            rows.insert(1, [{"text": "📧 Откликнуться" + (" ещё раз" if rec.get("applied_to") else ""),
+                             "callback_data": f"r:{jid}"}])
     return json.dumps({"inline_keyboard": rows})
+
+
+def get(jid):
+    return load().get(jid)
+
+
+def mark(jid, flag, **extra):
+    """Ставим отметку (без переключения) и дописываем поля."""
+    with _lock:
+        jobs = load()
+        rec = jobs.get(jid)
+        if rec is None:
+            return None
+        rec[flag] = datetime.now(timezone.utc).isoformat()
+        rec.update(extra)
+        save(jobs)
+        return rec
 
 
 def hidden_text(rec):

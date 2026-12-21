@@ -1,0 +1,196 @@
+"""Быстрый отклик: письмо с CV на почту из вакансии — со своего Gmail.
+
+Личные данные (текст письма, CV) в репозиторий не попадают: письмо задаётся командой /letter,
+CV — отправкой PDF боту; всё хранится в DATA_DIR на сервере.
+Почта: GMAIL_USER и GMAIL_APP_PASSWORD (пароль приложения Google) в /etc/jobbot.env.
+"""
+import imaplib
+import json
+import os
+import re
+import smtplib
+import time
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+
+import bot
+
+LETTER_FILE = os.path.join(bot.DATA_DIR, "letter.json")
+CV_FILE = os.path.join(bot.DATA_DIR, "cv.pdf")
+CV_META = os.path.join(bot.DATA_DIR, "cv.json")
+
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}", re.I)
+# адреса, на которые откликаться бессмысленно (сами площадки, no-reply)
+SKIP_EMAIL = re.compile(r"no-?reply|noreply|donotreply|support@|privacy@|compliance@|abuse@|webmaster@", re.I)
+
+
+def gmail_user():
+    return os.environ.get("GMAIL_USER", "").strip()
+
+
+def gmail_password():
+    return os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
+
+
+def mail_ready():
+    return bool(gmail_user() and gmail_password())
+
+
+def emails(rec):
+    """Почта крюинга из контактов вакансии (не больше трёх)."""
+    out = []
+    for e in EMAIL_RE.findall(rec.get("contacts") or ""):
+        e = e.strip(".").lower()
+        if e not in out and not SKIP_EMAIL.search(e) and e != gmail_user().lower():
+            out.append(e)
+    return out[:3]
+
+
+# ---------- письмо ----------
+
+def load_letter():
+    try:
+        with open(LETTER_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_letter(subject, body):
+    with open(LETTER_FILE, "w", encoding="utf-8") as f:
+        json.dump({"subject": subject.strip(), "body": body.strip()}, f, ensure_ascii=False, indent=1)
+
+
+def cv_name():
+    try:
+        with open(CV_META, encoding="utf-8") as f:
+            return json.load(f).get("name") or "CV.pdf"
+    except (FileNotFoundError, json.JSONDecodeError):
+        return "CV.pdf"
+
+
+def save_cv(data, name):
+    with open(CV_FILE, "wb") as f:
+        f.write(data)
+    with open(CV_META, "w", encoding="utf-8") as f:
+        json.dump({"name": name, "saved": time.strftime("%Y-%m-%d %H:%M")}, f, ensure_ascii=False)
+
+
+def has_cv():
+    return os.path.exists(CV_FILE)
+
+
+APPLY_SENTENCE = re.compile(r"I am applying for (?:a|an|the) [^.\n]*?position[^.\n]*\.", re.I)
+
+
+def personalize(rec):
+    """Тема и текст под конкретную вакансию.
+    В тексте можно писать {rank}, {vessel}, {company}, {ref}; если их нет —
+    фраза «I am applying for a Chief Engineer position.» сама дополняется судном и ссылкой."""
+    letter = load_letter()
+    rank = rec.get("rank") or "Chief Engineer"
+    vessel = (rec.get("vessel") or "").split(",")[0].strip()
+    company = rec.get("company") or ""
+    ref = rec.get("url") or ""
+    vals = {"rank": rank, "vessel": vessel, "company": company, "ref": ref}
+    body = letter.get("body", "")
+    subject = letter.get("subject", "") or f"{rank} application"
+    if "{" in body:
+        body = body.format_map(_Default(vals))
+    else:
+        sentence = f"I am applying for the {rank} position" + (f" on {vessel}" if vessel else "") + \
+                   (f" with {company}" if company else "") + "."
+        if ref:
+            sentence += f"\nVacancy: {ref}"
+        body, n = APPLY_SENTENCE.subn(sentence, body, count=1)
+        if not n:
+            body = sentence + "\n\n" + body
+    if "{" in subject:
+        subject = subject.format_map(_Default(vals))
+    return subject, body
+
+
+class _Default(dict):
+    def __missing__(self, key):
+        return ""
+
+
+def build(rec, to):
+    subject, body = personalize(rec)
+    msg = EmailMessage()
+    msg["From"] = gmail_user()
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=gmail_user().split("@")[-1] or None)
+    msg.set_content(body)
+    if has_cv():
+        with open(CV_FILE, "rb") as f:
+            msg.add_attachment(f.read(), maintype="application", subtype="pdf", filename=cv_name())
+    return msg
+
+
+def send(rec, to):
+    msg = build(rec, to)
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as s:
+        s.login(gmail_user(), gmail_password())
+        s.send_message(msg)
+
+
+def draft(rec, to):
+    """Кладём письмо в «Черновики» Gmail (имя папки зависит от языка — ищем по флагу \\Drafts)."""
+    msg = build(rec, to)
+    imap = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=60)
+    try:
+        imap.login(gmail_user(), gmail_password())
+        folder = '"[Gmail]/Drafts"'
+        typ, boxes = imap.list()
+        for b in boxes or []:
+            line = b.decode(errors="ignore")
+            if "\\Drafts" in line:
+                folder = line.split(' "/" ')[-1].strip()
+                break
+        typ, data = imap.append(folder, "\\Draft", imaplib.Time2Internaldate(time.time()), msg.as_bytes())
+        if typ != "OK":
+            raise RuntimeError(f"IMAP: {data}")
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def preview(rec, to_list):
+    import html
+    e = html.escape
+    subject, body = personalize(rec)
+    first = "\n".join(body.splitlines()[:6])
+    return ("📧 <b>Отклик на вакансию</b>\n"
+            f"👷 {e(rec.get('rank') or rec.get('title', ''))}"
+            + (f" · {e(rec['vessel'])}" if rec.get("vessel") else "") + "\n"
+            f"📮 Кому: {e(', '.join(to_list))}\n"
+            f"✉️ Тема: {e(subject)}\n"
+            f"📎 Вложение: {e(cv_name()) if has_cv() else '⚠️ CV не загружен'}\n\n"
+            f"<i>{e(first)}…</i>\n\n"
+            "Выбери адрес и что сделать:")
+
+
+def keyboard(jid, to_list):
+    rows = []
+    for i, to in enumerate(to_list):
+        rows.append([{"text": f"✅ Отправить → {to}", "callback_data": f"rs:{jid}:{i}"}])
+    rows.append([{"text": "📝 В черновики Gmail", "callback_data": f"rd:{jid}:0"},
+                 {"text": "✖️ Отмена", "callback_data": f"rc:{jid}:0"}])
+    return json.dumps({"inline_keyboard": rows})
+
+
+def setup_problems():
+    """Чего не хватает для отклика (пустой список — всё готово)."""
+    out = []
+    if not mail_ready():
+        out.append("не подключена почта (GMAIL_USER и GMAIL_APP_PASSWORD на сервере)")
+    if not load_letter().get("body"):
+        out.append("нет текста письма — /letter")
+    if not has_cv():
+        out.append("нет CV — пришли PDF файлом в этот чат")
+    return out
