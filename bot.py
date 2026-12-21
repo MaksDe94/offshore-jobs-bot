@@ -349,6 +349,19 @@ ANY_RANK = re.compile(r"\b(master|captain|officer|mate|engineer|eto|electrician|
 TG_SPAM = None  # заполняется из config.yaml (tg_spam)
 
 
+APP_LINK = re.compile(r"(^|\.)(t\.me|telegram\.me|telegram\.org|apps\.apple\.com|play\.google\.com|"
+                      r"appgallery\.huawei\.com|onelink\.me|app\.link|linktr\.ee)$|\.app$", re.I)
+
+
+def vacancy_link(url):
+    """Ссылка на страницу вакансии на сайте (не бот, не приложение, не реклама)."""
+    host = urlsplit(url).netloc.lower().split(":")[0]
+    path = urlsplit(url).path
+    if not host or APP_LINK.search(host) or (TG_SPAM and TG_SPAM.search(url)):
+        return False
+    return len(path.strip("/")) > 3  # не просто главная страница сайта
+
+
 def tg_segments(text):
     """Пост-подборка → отдельные вакансии.
     Если есть разделители (===, ➖➖➖, ---) — каждая вакансия это блок между ними.
@@ -413,17 +426,23 @@ def search_telegram(site, match):
             if not contacts(text, CONTACT_IGNORE["domains"], ign_tg):
                 # у самой вакансии контакта нет — берём общую подпись поста (если она есть)
                 text = unit + ("\n\n" + "\n\n".join(extra) if extra else "") + ("\n" + post_links if post_links else "")
-            # без живого контакта (почта, телефон, WhatsApp, @рекрутер) — это замануха «перейди в наш бот»
+            # без живого контакта (почта, телефон, WhatsApp, @рекрутер) — это замануха «перейди в наш бот».
+            # Исключение: ссылка на страницу вакансии на сайте (jobatsea.online/job/... и т.п.),
+            # но не на ботов, приложения и магазины приложений.
+            job_link = ""
             if not contacts(text, CONTACT_IGNORE["domains"], ign_tg):
-                no_contact += 1
-                continue
+                links = re.findall(r"https?://[^\s\"'<>]+", unit + "\n" + post_links)
+                job_link = next((u for u in links if vacancy_link(u)), "")
+                if not job_link:
+                    no_contact += 1
+                    continue
             lines = [squash(x) for x in unit.split("\n") if squash(x)]
             title = next((x for x in lines if match(x)), lines[0] if lines else "")
             if lines and lines[0] != title and not match(lines[0]) and len(lines[0]) > 3:
                 title = f"{title} — {lines[0]}"  # «Chief Engineer — ORCA ... AHTS DP2 vessel ...»
-            title = squash(re.sub(r"^[^\w(]+", "", title), 120)
-            jobs.append({"source": site["name"], "title": title, "details": squash(" ".join(lines), 300),
-                         "url": post_url if i == 0 else f"{post_url}?v={i + 1}",
+            title = squash(re.sub(r"^[^\w(]+", "", html.unescape(title)), 120)
+            jobs.append({"source": site["name"], "title": title, "details": html.unescape(squash(" ".join(lines), 300)),
+                         "url": clean_url(job_link) if job_link else (post_url if i == 0 else f"{post_url}?v={i + 1}"),
                          "text": text, "fetch_details": False})
     print(f"[{site['name']}] Telegram @{ch}: подходящих {len(jobs)}"
           + (f", без контактов пропущено {no_contact}" if no_contact else ""))
