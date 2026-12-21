@@ -303,8 +303,14 @@ def search_telegram(site, match):
 def search_osma(site, match):
     """Сайты вакансий на платформе OSMA (OSM Thome): открытый JSON со всеми вакансиями."""
     portal = site["osma"].rstrip("/")
+    site_url = site.get("base", portal)
     r = requests.get(f"{portal}/api/jobs", params={"_raw": 1, "filters": "{}"},
-                     headers={**HEADERS, "Accept": "application/json", "X-Job-Portal": "yes"}, timeout=60)
+                     headers={**HEADERS, "Accept": "application/json", "X-Job-Portal": "yes",
+                              "Origin": site_url, "Referer": site_url + "/"}, timeout=60)
+    if r.status_code == 403:
+        # сайт не пускает запросы с адресов дата-центров (наш VPS) — это не поломка бота
+        print(f"[{site['name']}] сайт закрыт для запросов с сервера (HTTP 403), пропускаю")
+        return []
     r.raise_for_status()
     data = r.json().get("data", [])
     jobs = []

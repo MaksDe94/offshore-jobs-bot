@@ -129,8 +129,13 @@ def check(force_linkedin=False):
         if cheap:
             log(f"пропущено по зарплате (< ${min_day}/сутки): {cheap}")
 
+        by_source = {}
+        for j in found:
+            by_source[j["source"]] = by_source.get(j["source"], 0) + 1
+        blocked = [ln.split("]")[0].strip("[") for ln in out.getvalue().splitlines() if "закрыт для запросов" in ln]
         state.update(last_check=datetime.now(timezone.utc), last_found=found,
-                     last_sent=sent, last_errors=errors)
+                     last_sent=sent, last_errors=errors, last_new=len(new), by_source=by_source,
+                     blocked=blocked)
         state["checks"] += 1
         log(f"проверка: найдено {len(found)}, новых {len(new)}, отправлено {sent}, ошибок {len(errors)}")
         return len(found), sent
@@ -225,7 +230,13 @@ def ago(dt):
     if not dt:
         return "ещё не было"
     m = int((datetime.now(timezone.utc) - dt).total_seconds() // 60)
-    return "только что" if m < 1 else f"{m} мин назад"
+    if m < 1:
+        return "только что"
+    if m < 60:
+        return f"{m} мин назад"
+    if m < 48 * 60:
+        return f"{m // 60} ч {m % 60} мин назад"
+    return f"{m // 1440} дн назад"
 
 
 def handle(msg):
@@ -347,11 +358,20 @@ def handle(msg):
 
     elif cmd == "/status":
         errs = state["last_errors"]
+        jobs = tracker.load()
+        last_sent = max((r.get("sent", "") for r in jobs.values()), default="")
+        last_sent = ago(datetime.fromisoformat(last_sent)) if last_sent else "ещё не было"
+        src = ", ".join(f"{k} {v}" for k, v in sorted(state.get("by_source", {}).items(), key=lambda x: -x[1]))
+        found_n = len(state["last_found"])
         reply(chat,
               f"🕐 Последняя проверка: {ago(state['last_check'])}\n"
-              f"🔎 Подходящих на сайтах: {len(state['last_found'])}\n"
-              f"📨 Прислано в последней проверке: {state['last_sent']}\n"
+              f"🔎 Подходящих сейчас на сайтах: {found_n}" + (f" ({src})" if src else "") + "\n"
+              + (f"✅ Все {found_n} уже присылал раньше — новых пока нет\n"
+                 if found_n and not state.get("last_new") else
+                 f"🆕 Новых в последней проверке: {state.get('last_new', 0)}, прислал {state['last_sent']}\n")
+              + f"📨 Последнюю вакансию прислал: {last_sent}\n"
               f"🔁 Проверок с запуска: {state['checks']}\n"
+              + (f"🚧 Не пускают сервер: {', '.join(state['blocked'])}\n" if state.get("blocked") else "")
               + ("⏸ На паузе\n" if st.get("paused") else "")
               + (f"💰 Фильтр: от ${st['min_salary_day']}/сутки\n" if st.get("min_salary_day") else "")
               + ("⚠️ Проблемы:\n" + "\n".join(e[:120] for e in errs[:8]) if errs else "✅ Все сайты ответили"))
