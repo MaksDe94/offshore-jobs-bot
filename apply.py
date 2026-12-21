@@ -6,6 +6,7 @@ CV — отправкой PDF боту; всё хранится в DATA_DIR на
 или GMAIL_USER и GMAIL_APP_PASSWORD в /etc/jobbot.env.
 """
 import imaplib
+import html
 import json
 import os
 import re
@@ -210,27 +211,63 @@ def preview(rec, to_list):
             + (f" · {e(rec['vessel'])}" if rec.get("vessel") else "") + "\n"
             f"📮 Кому: {e(', '.join(to_list))}\n"
             f"✉️ Тема: {e(subject)}\n"
-            f"📎 Вложение: {e(cv_name()) if has_cv() else '⚠️ CV не загружен'}\n\n"
-            f"<i>{e(first)}…</i>\n\n"
-            "Выбери адрес и что сделать:")
+            + (f"📎 Вложение: {e(cv_name())}\n\n" if mail_ready() and has_cv() else "\n")
+            + f"<i>{e(first)}…</i>\n\n"
+            "Жми «Открыть в Gmail» — письмо откроется готовым, останется прикрепить CV (📎 → Файлы) и отправить."
+            + ("\n\n" + long_links(rec, to_list) if long_links(rec, to_list) else ""))
 
 
-def keyboard(jid, to_list):
+MAIL_PAGE = os.environ.get("MAIL_PAGE", "https://maksde94.github.io/offshore-jobs-bot/mail.html")
+
+
+URL_MAX = 2000
+
+
+def long_links(rec, to_list):
+    """Ссылки, слишком длинные для кнопки, — строками для текста сообщения."""
+    out = []
+    for to in to_list:
+        url = compose_url(rec, to)
+        if len(url) > URL_MAX:
+            out.append(f'👉 <a href="{html.escape(url)}">📱 Открыть в Gmail → {html.escape(to)}</a>')
+    return "\n".join(out)
+
+
+def compose_url(rec, to):
+    """Ссылка, которая открывает приложение Gmail с готовым письмом (адрес, тема, текст).
+    Данные — после «#», на сервер страницы они не уходят."""
+    import base64
+    import zlib
+    subject, body = personalize(rec)
+    raw = json.dumps({"to": to, "su": subject, "body": body}, ensure_ascii=False).encode()
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)          # deflate-raw — страница распакует сама
+    z = base64.urlsafe_b64encode(c.compress(raw) + c.flush()).decode().rstrip("=")
+    return MAIL_PAGE + "#z=" + z
+
+
+def keyboard(jid, to_list, rec=None):
     rows = []
     for i, to in enumerate(to_list):
-        rows.append([{"text": f"✅ Отправить → {to}", "callback_data": f"rs:{jid}:{i}"}])
-    rows.append([{"text": "📝 В черновики Gmail", "callback_data": f"rd:{jid}:0"},
-                 {"text": "✖️ Отмена", "callback_data": f"rc:{jid}:0"}])
+        url = compose_url(rec or {}, to)
+        if len(url) <= URL_MAX:   # длинные ссылки Telegram в кнопке не примет — они в тексте сообщения
+            rows.append([{"text": f"📱 Открыть в Gmail → {to}", "url": url}])
+    if mail_ready() and has_cv():
+        # почта подключена (/gmail) — можно отправить сразу с CV, не открывая Gmail
+        for i, to in enumerate(to_list):
+            rows.append([{"text": f"⚡ Отправить сразу с CV → {to}", "callback_data": f"rs:{jid}:{i}"}])
+    rows.append([{"text": "✖️ Закрыть", "callback_data": f"rc:{jid}:0"}])
     return json.dumps({"inline_keyboard": rows})
 
 
-def setup_problems():
-    """Чего не хватает для отклика (пустой список — всё готово)."""
+def setup_problems(full=False):
+    """Чего не хватает для отклика (пустой список — всё готово).
+    Для «Открыть в Gmail» нужен только текст письма; full=True — для отправки прямо из бота."""
     out = []
-    if not mail_ready():
-        out.append("не подключена почта — /gmail")
     if not load_letter().get("body"):
         out.append("нет текста письма — /letter")
-    if not has_cv():
-        out.append("нет CV — пришли PDF файлом в этот чат")
+    if full:
+        if not mail_ready():
+            out.append("не подключена почта — /gmail")
+        if not has_cv():
+            out.append("нет CV — пришли PDF файлом в этот чат")
     return out

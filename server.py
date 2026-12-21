@@ -58,7 +58,7 @@ HELP = (
     "/update — сразу подтянуть обновления бота\n"
     "/letter — текст письма для отклика (1-я строка — тема)\n"
     "/cv — какое CV прикладываю (новое — просто пришли PDF)\n"
-    "/gmail — подключить почту для откликов\n\n"
+    "/gmail — (по желанию) отправлять отклик с CV прямо из бота\n\n"
     "Под каждой вакансией кнопки: ⭐ Сохранить, ✉️ Отправил CV, 🚫 Не интересно "
     "(повторное нажатие отменяет), а если в вакансии есть почта — 📧 Откликнуться."
 )
@@ -200,15 +200,14 @@ def handle_apply(cb_id, chat, msg, action, data):
     to_list = apply.emails(rec)
     mid = msg.get("message_id")
     if action == "r":
-        problems = apply.setup_problems()
-        if problems:
-            tg("answerCallbackQuery", callback_query_id=cb_id, text="Сначала настрой отклик")
-            reply(chat, "📧 Для отклика не хватает:\n• " + "\n• ".join(problems)
-                  + "\n\n/gmail — как подключить почту, /letter — как задать текст письма")
+        if apply.setup_problems():
+            tg("answerCallbackQuery", callback_query_id=cb_id, text="Сначала задай текст письма")
+            reply(chat, "📧 Чтобы откликаться в одно касание, один раз пришли текст письма командой /letter "
+                  "(первая строка — тема). Напиши /letter — покажу, как.")
             return
         tg("answerCallbackQuery", callback_query_id=cb_id)
         tg("sendMessage", chat_id=chat, text=apply.preview(rec, to_list), parse_mode="HTML",
-           disable_web_page_preview="true", reply_markup=apply.keyboard(jid, to_list),
+           disable_web_page_preview="true", reply_markup=apply.keyboard(jid, to_list, rec),
            reply_to_message_id=mid)
         return
     if action == "rc":
@@ -255,7 +254,7 @@ def save_document(chat, doc):
     r = requests.get(f"https://api.telegram.org/file/bot{TOKEN}/{info['file_path']}", timeout=60)
     r.raise_for_status()
     apply.save_cv(r.content, name)
-    left = [p for p in apply.setup_problems() if "CV" not in p]
+    left = [p for p in apply.setup_problems(full=True) if "CV" not in p]
     reply(chat, f"📎 Сохранил CV: {name} ({len(r.content) // 1024} КБ). Буду прикладывать его к откликам."
           + ("\nЕщё не хватает: " + "; ".join(left) if left else "\n✅ Отклик готов: жми 📧 под вакансией."))
 
@@ -455,9 +454,8 @@ def handle(msg):
             reply(chat, "Нужно минимум две строки: первая — тема, дальше — текст письма.")
             return
         apply.save_letter(subject, body)
-        left = [p for p in apply.setup_problems() if "письма" not in p]
         reply(chat, "✅ Сохранил письмо. Тема: " + html.escape(subject.strip())
-              + ("\nЕщё не хватает: " + "; ".join(left) if left else "\n✅ Отклик готов: жми 📧 под вакансией."))
+              + "\n✅ Отклик готов: жми 📧 под вакансией — Gmail откроется с готовым письмом.")
 
     elif cmd == "/gmail":
         # сообщение с паролем сразу удаляем из чата
@@ -476,7 +474,7 @@ def handle(msg):
             reply(chat, f"⚠️ {err}\nСообщение с паролем я удалил. Попробуй ещё раз: /gmail адрес пароль")
             return
         apply.save_gmail(user, password)
-        left = [p for p in apply.setup_problems() if "почта" not in p]
+        left = [p for p in apply.setup_problems(full=True) if "почта" not in p]
         reply(chat, f"✅ Почта {html.escape(user)} подключена, пароль сохранён на сервере, сообщение с ним удалено."
               + ("\nЕщё не хватает: " + "; ".join(left) if left else "\n✅ Отклик готов: жми 📧 под вакансией."))
 
@@ -502,8 +500,9 @@ def handle(msg):
               + (f"🚧 Не пускают сервер: {', '.join(state['blocked'])}\n" if state.get("blocked") else "")
               + ("⏸ На паузе\n" if st.get("paused") else "")
               + (f"💰 Фильтр: от ${st['min_salary_day']}/сутки\n" if st.get("min_salary_day") else "")
-              + ("📧 Отклик: готов\n" if not apply.setup_problems() else
-                 "📧 Отклик: не хватает — " + "; ".join(apply.setup_problems()) + "\n")
+              + ("📧 Отклик через Gmail: готов" if not apply.setup_problems() else
+                 "📧 Отклик: не хватает — " + "; ".join(apply.setup_problems()))
+              + (" · отправка прямо из бота тоже включена\n" if not apply.setup_problems(full=True) else "\n")
               + ("⚠️ Проблемы:\n" + "\n".join(e[:120] for e in errs[:8]) if errs else "✅ Все сайты ответили"))
 
     else:

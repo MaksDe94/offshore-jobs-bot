@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Отклик — открыть в почте</title>
+<style>
+  body { font: 17px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 24px 18px;
+         background: #f4f6f9; color: #1b1f24; }
+  .card { max-width: 520px; margin: 0 auto; background: #fff; border-radius: 14px; padding: 20px;
+          box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .meta { font-size: 15px; color: #57606a; margin-bottom: 18px; word-break: break-word; }
+  a.btn { display: block; text-align: center; text-decoration: none; padding: 14px; border-radius: 10px;
+          margin: 10px 0; font-weight: 600; }
+  .primary { background: #1a73e8; color: #fff; }
+  .secondary { background: #e8eef7; color: #1a4d8f; }
+  .note { font-size: 14px; color: #57606a; margin-top: 14px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>📧 Отклик на вакансию</h1>
+  <div class="meta" id="meta"></div>
+  <a class="btn primary" id="gmail" href="#">Открыть в приложении Gmail</a>
+  <a class="btn secondary" id="mailto" href="#">Открыть в другой почте</a>
+  <a class="btn secondary" id="web" href="#" target="_blank" rel="noopener">Gmail в браузере</a>
+  <p class="note">📎 Не забудь прикрепить CV в письме (скрепка → Файлы).</p>
+</div>
+<script>
+  // Данные письма приходят после «#» — эта часть ссылки не отправляется на сервер.
+  var e = encodeURIComponent;
+  function show(to, su, body) {
+    var gmail = "googlegmail:///co?to=" + e(to) + "&subject=" + e(su) + "&body=" + e(body);
+    var mailto = "mailto:" + to + "?subject=" + e(su) + "&body=" + e(body);
+    var web = "https://mail.google.com/mail/?view=cm&fs=1&to=" + e(to) + "&su=" + e(su) + "&body=" + e(body);
+    document.getElementById("gmail").href = gmail;
+    document.getElementById("mailto").href = mailto;
+    document.getElementById("web").href = web;
+    var meta = document.getElementById("meta");
+    meta.textContent = "Кому: " + to + "\nТема: " + su;
+    meta.style.whiteSpace = "pre-line";
+    var ua = navigator.userAgent;
+    if (/iPhone|iPad|iPod/.test(ua)) { location.href = gmail; }
+    else if (/Android/.test(ua)) { location.href = mailto; }
+    else { location.href = web; }
+  }
+  function inflate(z) {
+    var b = atob(z.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((z.length + 3) % 4));
+    var bytes = Uint8Array.from(b, function (c) { return c.charCodeAt(0); });
+    var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return new Response(stream).text();
+  }
+  var p = new URLSearchParams(location.hash.slice(1));
+  if (p.get("z")) {
+    inflate(p.get("z")).then(function (t) { var d = JSON.parse(t); show(d.to || "", d.su || "", d.body || ""); })
+      .catch(function () { document.getElementById("meta").textContent = "Не удалось прочитать письмо — обнови Telegram/браузер."; });
+  } else {
+    show(p.get("to") || "", p.get("su") || "", p.get("body") || "");
+  }
+</script>
+</body>
+</html>
