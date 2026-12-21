@@ -513,7 +513,7 @@ def get_chat_id(token):
     return _chat_id
 
 
-def send_telegram(text):
+def send_telegram(text, reply_markup=None):
     token = os.environ.get("TELEGRAM_TOKEN", "").strip()
     if not token:
         sys.exit("Не задан TELEGRAM_TOKEN")
@@ -522,7 +522,8 @@ def send_telegram(text):
         r = requests.post(
             f"https://api.telegram.org/bot{token}/sendMessage",
             data={"chat_id": chat_id, "text": text, "parse_mode": "HTML",
-                  "disable_web_page_preview": "true"},
+                  "disable_web_page_preview": "true",
+                  **({"reply_markup": reply_markup} if reply_markup else {})},
             timeout=30,
         )
         if r.status_code == 429:  # слишком часто — ждём, сколько скажет Telegram

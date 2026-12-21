@@ -2,7 +2,8 @@
 
 - каждые CHECK_MINUTES минут (по умолчанию 5) проверяет сайты и шлёт новые вакансии;
 - LinkedIn — реже (раз в LINKEDIN_MINUTES, по умолчанию 30), чтобы его не блокировали;
-- сразу отвечает на команды в Telegram: /search, /last, /add, /remove, /list, /pause, /resume, /status;
+- сразу отвечает на команды в Telegram: /search, /last, /add, /remove, /list, /pause, /resume, /status,
+  /saved, /applied, /minsalary; под каждой вакансией кнопки ⭐ / ✉️ / 🚫;
 - раз в час подтягивает обновления кода из GitHub и перезапускается, если они есть.
 
 Запуск: TELEGRAM_TOKEN=... DATA_DIR=/opt/jobbot/data python server.py
@@ -20,6 +21,7 @@ from datetime import datetime, timezone
 import requests
 
 import bot
+import tracker
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 if not TOKEN:
@@ -46,7 +48,12 @@ HELP = (
     "/pause — приостановить рассылку\n"
     "/resume — возобновить\n"
     "/status — когда была проверка, есть ли ошибки\n"
-    "/update — сразу подтянуть обновления бота"
+    "/saved — сохранённые вакансии ⭐\n"
+    "/applied — куда отправил CV ✉️\n"
+    "/minsalary 300 — не присылать дешевле $300/сутки (0 — выключить)\n"
+    "/update — сразу подтянуть обновления бота\n\n"
+    "Под каждой вакансией кнопки: ⭐ Сохранить, ✉️ Отправил CV, 🚫 Не интересно. "
+    "Повторное нажатие отменяет."
 )
 
 
@@ -104,19 +111,69 @@ def check(force_linkedin=False):
         new = [j for j in found if j["url"] not in seen]
         now = datetime.now(timezone.utc).isoformat()
         limit = int(cfg.get("max_messages_per_run", 30))
-        sent = 0
-        for j in new[:limit]:
-            if bot.send_telegram(bot.format_job(bot.enrich(j, match))):
+        min_day = int(bot.load_settings().get("min_salary_day") or 0)
+        sent = cheap = 0
+        for j in new:
+            if sent >= limit:
+                break
+            bot.enrich(j, match)
+            if tracker.too_cheap(j, min_day):
+                cheap += 1
+                seen[j["url"]] = now  # дешевле порога — молча пропускаем
+                continue
+            if send_job(j):
                 sent += 1
                 seen[j["url"]] = now
             time.sleep(1.1)
         bot.save_seen(seen)
+        if cheap:
+            log(f"пропущено по зарплате (< ${min_day}/сутки): {cheap}")
 
         state.update(last_check=datetime.now(timezone.utc), last_found=found,
                      last_sent=sent, last_errors=errors)
         state["checks"] += 1
         log(f"проверка: найдено {len(found)}, новых {len(new)}, отправлено {sent}, ошибок {len(errors)}")
         return len(found), sent
+
+
+def send_job(job):
+    """Вакансия с кнопками ⭐ / ✉️ / 🚫."""
+    jid = tracker.remember(job)
+    rec = tracker.load().get(jid, {})
+    text = tracker.hidden_text(rec) if rec.get("hidden") else bot.format_job(job)
+    return bot.send_telegram(text, tracker.keyboard(jid, rec))
+
+
+def handle_button(cb):
+    """Нажатие кнопки под вакансией."""
+    cb_id = cb.get("id")
+    msg = cb.get("message") or {}
+    chat = msg.get("chat", {}).get("id")
+    if str(chat) != owner_id():
+        tg("answerCallbackQuery", callback_query_id=cb_id)
+        return
+    action, _, jid = (cb.get("data") or "").partition(":")
+    flag = {"s": "saved", "a": "applied", "h": "hidden"}.get(action)
+    rec, on = tracker.toggle(jid, flag) if flag else (None, False)
+    if rec is None:
+        tg("answerCallbackQuery", callback_query_id=cb_id, text="Эта вакансия уже не хранится (старше 4 месяцев).")
+        return
+    toast = {("saved", True): "⭐ Сохранил. Список: /saved",
+             ("applied", True): "✉️ Отметил, что CV отправлено. Список: /applied",
+             ("hidden", True): "🚫 Скрыл", ("hidden", False): "↩️ Вернул"}.get((flag, on), "Отметка снята")
+    tg("answerCallbackQuery", callback_query_id=cb_id, text=toast)
+    kb = tracker.keyboard(jid, rec)
+    mid = msg.get("message_id")
+    if flag == "hidden" and on:
+        tg("editMessageText", chat_id=chat, message_id=mid, text=tracker.hidden_text(rec),
+           parse_mode="HTML", reply_markup=kb)
+    elif flag == "hidden":
+        job = dict(rec)
+        job.setdefault("title", rec.get("rank") or "Вакансия")
+        tg("editMessageText", chat_id=chat, message_id=mid, text=bot.format_job(job),
+           parse_mode="HTML", disable_web_page_preview="true", reply_markup=kb)
+    else:
+        tg("editMessageReplyMarkup", chat_id=chat, message_id=mid, reply_markup=kb)
 
 
 def scheduler():
@@ -213,7 +270,7 @@ def handle(msg):
             reply(chat, "Пока нечего показать — запусти /search.")
         match = bot.make_matcher(cfg)
         for j in jobs:
-            reply(chat, bot.format_job(bot.enrich(j, match)))
+            send_job(bot.enrich(j, match))
             time.sleep(1.1)
 
     elif cmd == "/list":
@@ -267,6 +324,27 @@ def handle(msg):
             reply(chat, "Обновлений нет, бот уже свежий.")
         except Exception as e:  # noqa: BLE001
             reply(chat, f"Не получилось обновиться: {e}")
+    elif cmd in ("/saved", "/applied"):
+        text = tracker.listing(cmd[1:])
+        reply(chat, text or ("Пока ничего не сохранено. Нажми ⭐ под вакансией." if cmd == "/saved"
+                             else "Пока нет отметок. Нажми ✉️ «Отправил CV» под вакансией."))
+
+    elif cmd == "/minsalary":
+        num = "".join(ch for ch in arg if ch.isdigit())
+        if not num:
+            cur = int(st.get("min_salary_day") or 0)
+            reply(chat, (f"💰 Сейчас не присылаю дешевле ${cur}/сутки." if cur else "💰 Фильтр по зарплате выключен.")
+                  + "\nНапиши так: /minsalary 300 (в $/сутки; месячные пересчитываю ÷30). "
+                  "/minsalary 0 — выключить. Вакансии без зарплаты присылаю всегда.")
+            return
+        v = int(num)
+        if v >= 2000:
+            v = round(v / 30)  # написали месячную — переводим в сутки
+        st["min_salary_day"] = v
+        bot.save_settings(st)
+        reply(chat, f"💰 Буду пропускать вакансии дешевле ${v}/сутки (≈ ${v * 30}/мес). "
+                    "Вакансии без указанной зарплаты присылаю всегда." if v else "💰 Фильтр по зарплате выключен.")
+
     elif cmd == "/status":
         errs = state["last_errors"]
         reply(chat,
@@ -275,6 +353,7 @@ def handle(msg):
               f"📨 Прислано в последней проверке: {state['last_sent']}\n"
               f"🔁 Проверок с запуска: {state['checks']}\n"
               + ("⏸ На паузе\n" if st.get("paused") else "")
+              + (f"💰 Фильтр: от ${st['min_salary_day']}/сутки\n" if st.get("min_salary_day") else "")
               + ("⚠️ Проблемы:\n" + "\n".join(e[:120] for e in errs[:8]) if errs else "✅ Все сайты ответили"))
 
     else:
@@ -298,15 +377,17 @@ def poll():
         try:
             r = requests.get(f"{API}/getUpdates",
                              params={"timeout": 50, "offset": offset,
-                                     "allowed_updates": '["message"]'},
+                                     "allowed_updates": '["message","callback_query"]'},
                              timeout=65).json()
             for u in r.get("result", []):
                 offset = u["update_id"] + 1
-                if "message" in u:
-                    try:
+                try:
+                    if "message" in u:
                         handle(u["message"])
-                    except Exception as e:  # noqa: BLE001
-                        log("команда:", e)
+                    elif "callback_query" in u:
+                        handle_button(u["callback_query"])
+                except Exception as e:  # noqa: BLE001
+                    log("команда:", e)
         except Exception as e:  # noqa: BLE001
             log("getUpdates:", e)
             time.sleep(5)
@@ -322,6 +403,9 @@ def main():
         {"command": "remove", "description": "Убрать должность"},
         {"command": "pause", "description": "Пауза рассылки"},
         {"command": "resume", "description": "Включить рассылку"},
+        {"command": "saved", "description": "Сохранённые вакансии"},
+        {"command": "applied", "description": "Куда отправил CV"},
+        {"command": "minsalary", "description": "Минимальная зарплата"},
         {"command": "status", "description": "Состояние бота"},
         {"command": "update", "description": "Обновить бота"},
         {"command": "help", "description": "Помощь"},
