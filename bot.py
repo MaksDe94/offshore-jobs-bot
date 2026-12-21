@@ -386,10 +386,17 @@ def search_telegram(site, match):
                 hit = [raw]
             else:
                 continue
+        whole = False
+        bare = lambda g: len(squash(g)) < 35 and not re.search(r"[\d$€£|—–:]", g)
+        if all(bare(g) for g in hit) and (site.get("offshore") or match.is_fleet(raw)):
+            # должность просто строкой в списке («• Chief Engineer») — это одна вакансия, берём весь пост
+            hit, whole = [raw], True
         extra = [g for g in segs if g not in hit and not match.inc.search(g) and CONTACT_HINT.search(g)]
-        text = "\n\n".join(hit + extra) + "\n" + hrefs
+        text = "\n\n".join(hit + ([] if whole else extra)) + "\n" + hrefs
         lines = [squash(x) for x in "\n".join(hit).split("\n") if squash(x)]
         title = next((x for x in lines if match(x)), lines[0] if lines else "")
+        if whole and lines and len(lines[0]) > len(title) and not match(lines[0]):
+            title = f"{title} — {lines[0]}"  # «Chief Engineer — ORCA ... AHTS DP2 vessel ...»
         title = squash(re.sub(r"^[^\w(]+", "", title), 120)
         jobs.append({"source": site["name"], "title": title,
                      "details": squash(" ".join(lines), 300) + (f" (+ ещё {len(hit) - 1} в посте)" if len(hit) > 1 else ""),

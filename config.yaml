@@ -289,6 +289,10 @@ sites:
     telegram: offshorevacancies
     offshore: true
 
+  - name: "TG: Only Offshore"
+    telegram: OnlyOffshore
+    offshore: true   # канал целиком про офшор; ~15 постов в день от крюингов
+
   - name: "TG: Alpha Crew"
     telegram: ALPHACREW
 

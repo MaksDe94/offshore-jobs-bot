@@ -7,7 +7,7 @@
 ukrcrewing.com.ua, martide.com, seacareer.com, iPS Powerful People, BSM, North Star Shipping (ERRV),
 Columbia Shipmanagement, Bourbon, DOF, POSH, OSM Thome, crewell.net,
 OJ Crew, Orca Crew,
-Telegram-каналы Job at Sea (Offshore), Alpha Crew, Sea Format, CV Crew, SVS Marine, Job for Seamen,
+Telegram-каналы Only Offshore, Job at Sea (Offshore), Alpha Crew, Sea Format, CV Crew, SVS Marine, Job for Seamen,
 Help Seafarers, eCrewing.
 
 **Не подключаются** (закрыты от ботов): maritime-zone.com, WRS (их вакансии
