@@ -404,20 +404,27 @@ def search_telegram(site, match):
                  and CONTACT_HINT.search(g) and len(g) <= 200 and g.count("\n") <= 2]
         if len(segs) > 6:
             extra = extra[-1:]  # в длинной подборке — только общая подпись в конце поста
-        text = "\n\n".join(hit + ([] if whole else extra)) + ("\n" + hrefs if whole or len(segs) <= 3 else "")
-        # без живого контакта (почта, телефон, WhatsApp, @рекрутер) — это замануха «перейди в наш бот»
-        hit_links = " ".join(a["href"] for a in body.find_all("a", href=True)) if whole else ""
-        if not contacts(text + "\n" + hit_links, CONTACT_IGNORE["domains"], CONTACT_IGNORE["tg"] + [ch.lower()]):
-            no_contact += 1
-            continue
-        lines = [squash(x) for x in "\n".join(hit).split("\n") if squash(x)]
-        title = next((x for x in lines if match(x)), lines[0] if lines else "")
-        if whole and lines and len(lines[0]) > len(title) and not match(lines[0]):
-            title = f"{title} — {lines[0]}"  # «Chief Engineer — ORCA ... AHTS DP2 vessel ...»
-        title = squash(re.sub(r"^[^\w(]+", "", title), 120)
-        jobs.append({"source": site["name"], "title": title,
-                     "details": squash(" ".join(lines), 300) + (f" (+ ещё {len(hit) - 1} в посте)" if len(hit) > 1 else ""),
-                     "url": f"https://t.me/{msg['data-post']}", "text": text, "fetch_details": False})
+        post_links = hrefs if (whole or len(segs) <= 3) else ""
+        ign_tg = CONTACT_IGNORE["tg"] + [ch.lower()]
+        post_url = f"https://t.me/{msg['data-post']}"
+        # каждая вакансия из подборки — отдельным сообщением и только со своим контактом
+        for i, unit in enumerate(hit):
+            text = unit + ("\n" + post_links if post_links else "")
+            if not contacts(text, CONTACT_IGNORE["domains"], ign_tg):
+                # у самой вакансии контакта нет — берём общую подпись поста (если она есть)
+                text = unit + ("\n\n" + "\n\n".join(extra) if extra else "") + ("\n" + post_links if post_links else "")
+            # без живого контакта (почта, телефон, WhatsApp, @рекрутер) — это замануха «перейди в наш бот»
+            if not contacts(text, CONTACT_IGNORE["domains"], ign_tg):
+                no_contact += 1
+                continue
+            lines = [squash(x) for x in unit.split("\n") if squash(x)]
+            title = next((x for x in lines if match(x)), lines[0] if lines else "")
+            if lines and lines[0] != title and not match(lines[0]) and len(lines[0]) > 3:
+                title = f"{title} — {lines[0]}"  # «Chief Engineer — ORCA ... AHTS DP2 vessel ...»
+            title = squash(re.sub(r"^[^\w(]+", "", title), 120)
+            jobs.append({"source": site["name"], "title": title, "details": squash(" ".join(lines), 300),
+                         "url": post_url if i == 0 else f"{post_url}?v={i + 1}",
+                         "text": text, "fetch_details": False})
     print(f"[{site['name']}] Telegram @{ch}: подходящих {len(jobs)}"
           + (f", без контактов пропущено {no_contact}" if no_contact else ""))
     return jobs
