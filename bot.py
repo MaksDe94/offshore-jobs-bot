@@ -201,9 +201,14 @@ def resolve_fleet(jobs, match, seen=None):
 
 # ---------- источник: LinkedIn (публичный гостевой поиск) ----------
 
+LINKEDIN_PAUSE = {"until": 0.0, "hits": 0}   # LinkedIn отвечает 429 — даём ему остыть
+
+
 def search_linkedin(cfg, match):
     jobs = []
     hours = int(cfg.get("posted_within_hours", 24))
+    if time.time() < LINKEDIN_PAUSE["until"]:
+        return jobs   # пауза после 429 ещё идёт — не дразним LinkedIn
     for q in cfg.get("queries", []):
         for loc in cfg.get("locations", ["Worldwide"]):
             url = (
@@ -216,9 +221,17 @@ def search_linkedin(cfg, match):
             except requests.RequestException as e:
                 print(f"[LinkedIn] ошибка сети: {e}")
                 continue
+            if r.status_code == 429:
+                # ограничил по частоте: остальные запросы сейчас тоже получат 429 — ждём (30 мин, 1 ч, 2 ч… до 4 ч)
+                LINKEDIN_PAUSE["hits"] += 1
+                pause = min(30 * 2 ** (LINKEDIN_PAUSE["hits"] - 1), 240)
+                LINKEDIN_PAUSE["until"] = time.time() + pause * 60
+                print(f"[LinkedIn] просит реже (HTTP 429) — пауза {pause} мин, потом продолжу сам")
+                return jobs
             if r.status_code != 200:
-                print(f"[LinkedIn] '{q}' / {loc}: HTTP {r.status_code} (LinkedIn мог ограничить запросы)")
+                print(f"[LinkedIn] '{q}' / {loc}: HTTP {r.status_code}")
                 continue
+            LINKEDIN_PAUSE["hits"] = 0
             soup = BeautifulSoup(r.text, "html.parser")
             for card in soup.select("div.base-card") or soup.select("li"):
                 a = card.select_one("a.base-card__full-link, a[href*='/jobs/view/']")
