@@ -57,7 +57,8 @@ HELP = (
     "/minsalary 300 — не присылать дешевле $300/сутки (0 — выключить)\n"
     "/update — сразу подтянуть обновления бота\n"
     "/letter — текст письма для отклика (1-я строка — тема)\n"
-    "/cv — какое CV прикладываю (новое — просто пришли PDF)\n\n"
+    "/cv — какое CV прикладываю (новое — просто пришли PDF)\n"
+    "/gmail — подключить почту для откликов\n\n"
     "Под каждой вакансией кнопки: ⭐ Сохранить, ✉️ Отправил CV, 🚫 Не интересно "
     "(повторное нажатие отменяет), а если в вакансии есть почта — 📧 Откликнуться."
 )
@@ -202,7 +203,8 @@ def handle_apply(cb_id, chat, msg, action, data):
         problems = apply.setup_problems()
         if problems:
             tg("answerCallbackQuery", callback_query_id=cb_id, text="Сначала настрой отклик")
-            reply(chat, "📧 Для отклика не хватает:\n• " + "\n• ".join(problems) + "\n\n/letter — как задать текст письма")
+            reply(chat, "📧 Для отклика не хватает:\n• " + "\n• ".join(problems)
+                  + "\n\n/gmail — как подключить почту, /letter — как задать текст письма")
             return
         tg("answerCallbackQuery", callback_query_id=cb_id)
         tg("sendMessage", chat_id=chat, text=apply.preview(rec, to_list), parse_mode="HTML",
@@ -229,7 +231,7 @@ def handle_apply(cb_id, chat, msg, action, data):
             done = f"📝 Черновик для {to} лежит в Gmail → «Черновики». Проверь и отправь оттуда."
     except Exception as e:  # noqa: BLE001
         log("отклик:", e)
-        hint = (" Проверь пароль приложения (GMAIL_APP_PASSWORD)." if "auth" in str(e).lower()
+        hint = (" Проверь пароль приложения: /gmail" if "auth" in str(e).lower()
                 or "credentials" in str(e).lower() or "535" in str(e) else "")
         tg("editMessageText", chat_id=chat, message_id=mid, text=f"⚠️ Не получилось: {str(e)[:200]}.{hint}")
         return
@@ -457,6 +459,27 @@ def handle(msg):
         reply(chat, "✅ Сохранил письмо. Тема: " + html.escape(subject.strip())
               + ("\nЕщё не хватает: " + "; ".join(left) if left else "\n✅ Отклик готов: жми 📧 под вакансией."))
 
+    elif cmd == "/gmail":
+        # сообщение с паролем сразу удаляем из чата
+        tg("deleteMessage", chat_id=chat, message_id=msg.get("message_id"))
+        parts = arg.split()
+        if len(parts) < 2 or "@" not in parts[0]:
+            reply(chat, "📧 <b>Подключить почту для откликов</b>\n\n"
+                  "1. Открой myaccount.google.com/apppasswords (нужна включённая двухэтапная аутентификация).\n"
+                  "2. Создай пароль приложения, название любое — например jobbot.\n"
+                  "3. Пришли сюда одним сообщением:\n<code>/gmail твой@gmail.com abcd efgh ijkl mnop</code>\n\n"
+                  "Я проверю пароль, сохраню его только на сервере и сразу удалю твоё сообщение из чата.")
+            return
+        user, password = parts[0], "".join(parts[1:])
+        err = apply.check_login(user, password)
+        if err:
+            reply(chat, f"⚠️ {err}\nСообщение с паролем я удалил. Попробуй ещё раз: /gmail адрес пароль")
+            return
+        apply.save_gmail(user, password)
+        left = [p for p in apply.setup_problems() if "почта" not in p]
+        reply(chat, f"✅ Почта {html.escape(user)} подключена, пароль сохранён на сервере, сообщение с ним удалено."
+              + ("\nЕщё не хватает: " + "; ".join(left) if left else "\n✅ Отклик готов: жми 📧 под вакансией."))
+
     elif cmd == "/cv":
         reply(chat, (f"📎 CV: {html.escape(apply.cv_name())}. Чтобы заменить — пришли новый PDF в этот чат."
                      if apply.has_cv() else "CV ещё нет — пришли PDF файлом в этот чат."))
@@ -535,6 +558,7 @@ def main():
         {"command": "minsalary", "description": "Минимальная зарплата"},
         {"command": "letter", "description": "Текст письма для отклика"},
         {"command": "cv", "description": "CV для откликов"},
+        {"command": "gmail", "description": "Почта для откликов"},
         {"command": "status", "description": "Состояние бота"},
         {"command": "update", "description": "Обновить бота"},
         {"command": "help", "description": "Помощь"},

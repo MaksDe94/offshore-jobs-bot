@@ -2,7 +2,8 @@
 
 Личные данные (текст письма, CV) в репозиторий не попадают: письмо задаётся командой /letter,
 CV — отправкой PDF боту; всё хранится в DATA_DIR на сервере.
-Почта: GMAIL_USER и GMAIL_APP_PASSWORD (пароль приложения Google) в /etc/jobbot.env.
+Почта: команда /gmail <адрес> <пароль приложения Google> (хранится в DATA_DIR/gmail.json)
+или GMAIL_USER и GMAIL_APP_PASSWORD в /etc/jobbot.env.
 """
 import imaplib
 import json
@@ -24,12 +25,51 @@ EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}", re.I)
 SKIP_EMAIL = re.compile(r"no-?reply|noreply|donotreply|support@|privacy@|compliance@|abuse@|webmaster@", re.I)
 
 
+GMAIL_FILE = os.path.join(bot.DATA_DIR, "gmail.json")
+
+
+def _gmail_saved():
+    try:
+        with open(GMAIL_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
 def gmail_user():
-    return os.environ.get("GMAIL_USER", "").strip()
+    return (os.environ.get("GMAIL_USER") or _gmail_saved().get("user") or "").strip()
 
 
 def gmail_password():
-    return os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
+    return (os.environ.get("GMAIL_APP_PASSWORD") or _gmail_saved().get("password") or "").replace(" ", "").strip()
+
+
+def smtp():
+    """Gmail через порт 587 (STARTTLS): Hetzner и многие хостинги закрывают 25 и 465."""
+    s = smtplib.SMTP("smtp.gmail.com", 587, timeout=60)
+    s.ehlo()
+    s.starttls()
+    s.ehlo()
+    return s
+
+
+def check_login(user, password):
+    """Пробуем войти в Gmail (SMTP). Ошибку возвращаем текстом, None — всё хорошо."""
+    try:
+        with smtp() as s:
+            s.login(user, password.replace(" ", ""))
+        return None
+    except smtplib.SMTPAuthenticationError:
+        return "Gmail не принял пароль. Нужен именно пароль приложения (16 букв), не обычный пароль от почты."
+    except Exception as e:  # noqa: BLE001
+        return f"не удалось подключиться к Gmail: {e}"
+
+
+def save_gmail(user, password):
+    """Пароль приложения хранится только на сервере (DATA_DIR), файл доступен лишь боту."""
+    fd = os.open(GMAIL_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"user": user.strip(), "password": password.replace(" ", "").strip()}, f)
 
 
 def mail_ready():
@@ -132,7 +172,7 @@ def build(rec, to):
 
 def send(rec, to):
     msg = build(rec, to)
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as s:
+    with smtp() as s:
         s.login(gmail_user(), gmail_password())
         s.send_message(msg)
 
@@ -188,7 +228,7 @@ def setup_problems():
     """Чего не хватает для отклика (пустой список — всё готово)."""
     out = []
     if not mail_ready():
-        out.append("не подключена почта (GMAIL_USER и GMAIL_APP_PASSWORD на сервере)")
+        out.append("не подключена почта — /gmail")
     if not load_letter().get("body"):
         out.append("нет текста письма — /letter")
     if not has_cv():
