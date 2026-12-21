@@ -841,7 +841,9 @@ def load_config():
 
 def make_matcher(cfg):
     global TG_SPAM
-    TG_SPAM = make_pattern(cfg.get("tg_spam") or [])
+    spam = [w for w in (cfg.get("tg_spam") or []) if w and w.strip()]
+    # простое вхождение без границ слов: «SeaformatBot», «t.me/SeaformatBot» тоже ловятся
+    TG_SPAM = re.compile("|".join(re.escape(w.strip()) for w in spam), re.I) if spam else None
     ign = cfg.get("ignore_contacts", {}) or {}
     CONTACT_IGNORE["domains"] = [d.lower() for d in ign.get("domains", [])]
     CONTACT_IGNORE["tg"] = [t.lower().lstrip("@") for t in ign.get("telegram", [])] + \
