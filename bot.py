@@ -59,7 +59,8 @@ VESSEL_SYNONYMS = {
     "anchorhandling": "AHTS", "aht": "AHTS", "ahts": "AHTS", "tugsupply": "AHTS", "platformsupply": "PSV", "supplyvessel": "PSV",
     "jackup": "Jack-Up", "divesupport": "DSV", "constructionvessel": "CSV", "walktowork": "W2W",
     "pipelay": "Pipelay", "oil-gas": "Oil & Gas", "oilgas": "Oil & Gas", "dp2": "DP2", "dp3": "DP3",
-    "windfarm": "Wind farm", "offshorewind": "Offshore Wind", "multicat": "Multicat",
+    "windfarm": "Wind farm", "offshorewind": "Offshore Wind", "multicat": "Multicat", "tugs": "Tug", "tugboat": "Tug", "asdtug": "ASD Tug",
+    "towing": "Tug", "towage": "Tug", "буксир": "Tug",
 }
 
 

@@ -97,6 +97,14 @@ fleet:
   - Hydrographic
   - Офшор
   - Оффшор
+  - Tug
+  - Tugs
+  - Tugboat
+  - Tug boat
+  - ASD Tug
+  - Towing
+  - Towage
+  - Буксир
 
 # Офшорные компании: вакансия Chief Engineer у них считается офшорной,
 # даже если в названии нет PSV/AHTS и т.п. (нужно в первую очередь для LinkedIn).
@@ -165,6 +173,7 @@ linkedin:
   queries:
     - Chief Engineer offshore
     - Chief Engineer DP2
+    - Chief Engineer tug
     - Technical Superintendent offshore
   locations:
     - Worldwide
