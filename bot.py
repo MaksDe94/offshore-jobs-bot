@@ -81,8 +81,10 @@ class Matcher:
         if not m:
             return ""
         r = m.group(0).lower()
-        if "super" in r:
+        if "super" in r or "суперинт" in r:
             return "Technical Superintendent"
+        if "механик" in r or "стармех" in r:
+            return "Chief Engineer"
         if "manager" in r:
             return "Technical Manager"
         if re.search(r"c\s*/\s*e|ch\.?\s*eng|chief", r):
@@ -141,6 +143,59 @@ def get(url, **kw):
     r = requests.get(url, headers=HEADERS, timeout=30, **kw)
     r.raise_for_status()
     return r
+
+
+# явно не офшорный флот — такие вакансии без признаков офшора даже не открываем
+OTHER_FLEET = re.compile(
+    r"\b(bulk|bulker|container|tanker|lng|lpg|vlcc|vlgc|aframax|suezmax|panamax|capesize|chemical|"
+    r"car carrier|pctc|ro-?ro|reefer|cruise|passenger|ferry|yacht|general cargo|gen\.? ?cargo|mpp|"
+    r"multi-?purpose ship|cement|livestock|heavy lift ship|ropax|bunker)", re.I)
+FLEET_CACHE = os.path.join(DATA_DIR, "fleetcheck.json")
+MAX_FLEET_CHECKS = 25  # сколько страниц вакансий открывать за одну проверку
+
+
+def resolve_fleet(jobs, match, seen=None):
+    """Вакансии, где в списке не указан тип судна: открываем страницу и ищем признаки офшора.
+    Результат запоминаем, чтобы не открывать одну и ту же страницу каждые 5 минут."""
+    try:
+        with open(FLEET_CACHE, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        cache = {}
+    seen = seen or {}
+    out, checks = [], 0
+    for j in jobs:
+        if not j.pop("need_fleet", False):
+            out.append(j)
+            continue
+        url = j["url"]
+        if url in seen:
+            out.append(j)  # уже присылали — значит, когда-то подошла
+            continue
+        if url not in cache:
+            if checks >= MAX_FLEET_CHECKS:
+                continue  # проверим в следующий раз
+            checks += 1
+            try:
+                page = page_text(j.get("detail_url") or url)[:4000]
+                head = page[:1500]
+                ok = bool(match.is_fleet(page)) and not (OTHER_FLEET.search(head) and not match.is_fleet(head))
+                cache[url] = {"ok": ok, "t": datetime.now(timezone.utc).isoformat()}
+                if ok:
+                    j["page"] = page
+            except Exception as e:  # noqa: BLE001
+                print(f"[тип судна] {url}: {e}")
+                continue
+            time.sleep(0.5)
+        if cache[url]["ok"]:
+            out.append(j)
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    cache = {k: v for k, v in cache.items() if v.get("t", "") >= cutoff}
+    with open(FLEET_CACHE, "w", encoding="utf-8") as f:
+        json.dump(cache, f)
+    if checks:
+        print(f"[тип судна] открыл страниц: {checks}")
+    return out
 
 
 # ---------- источник: LinkedIn (публичный гостевой поиск) ----------
@@ -227,10 +282,14 @@ def search_rss(feed_url, site_name, match, whole_feed_fleet=False):
         desc_el = item.find(["description", "summary"])
         desc = BeautifulSoup(desc_el.get_text(), "html.parser").get_text(" ") if desc_el else ""
         title = re.sub(r"^\[[^\]]*\]\s*", "", title)  # убираем «[Full-time]»
-        if link and match(title) and (whole_feed_fleet or match.is_fleet(title + " " + desc)):
+        if link and match(title):
+            fleet = whole_feed_fleet or match.is_fleet(title + " " + desc)
+            if not fleet and OTHER_FLEET.search(title + " " + desc[:300]):
+                continue  # явно не офшор (балкер, танкер, контейнеровоз…)
             jobs.append({"source": site_name, "title": title,
                          "details": squash(desc, 250), "url": clean_url(link.strip()),
-                         "text": title + "\n" + desc, "fetch_details": True})
+                         "text": title + "\n" + desc, "fetch_details": True,
+                         **({} if fleet else {"need_fleet": True})})
     return jobs
 
 
@@ -277,8 +336,35 @@ def search_workable(site, match):
     return jobs
 
 
+TG_SEP = re.compile(r"\n\s*(?:[=\-_*~•]{3,}|(?:➖\s*){3,}|(?:—\s*){3,})\s*\n|\n\s*\n")
+CONTACT_HINT = re.compile(r"@[\w-]+\.\w|https?://|t\.me/|\+\d[\d\s()-]{7,}|wa\.me", re.I)
+
+
+ANY_RANK = re.compile(r"\b(master|captain|officer|mate|engineer|eto|electrician|bosun|ab|os|oiler|motorman|"
+                      r"fitter|cook|steward|wiper|cadet|dpo|crane|superintendent|механик|капитан|помощник)\b", re.I)
+
+
+def tg_segments(text):
+    """Пост-подборка («HOT JOBS», «=== ... ===») → отдельные вакансии.
+    Режем по разделителям и пустым строкам; абзац-список («▪️ Chief Engineer | LPG — $12,000»
+    на каждой строке) режем ещё и по строкам."""
+    out = []
+    for seg in TG_SEP.split(text):
+        seg = (seg or "").strip()
+        if not seg:
+            continue
+        lines = [ln for ln in seg.split("\n") if ln.strip()]
+        if sum(1 for ln in lines if ANY_RANK.search(ln)) >= 2 and len(lines) >= 2:
+            out += lines
+        else:
+            out.append(seg)
+    return out
+
+
 def search_telegram(site, match):
-    """Публичный Telegram-канал с вакансиями: читаем веб-ленту t.me/s/<канал>."""
+    """Публичный Telegram-канал с вакансиями: читаем веб-ленту t.me/s/<канал>.
+    Посты-подборки режем на абзацы: должность и признак офшора должны быть в одном абзаце,
+    иначе «Chief Engineer на балкере» в подборке с «Offshore» проскакивал бы."""
     ch = site["telegram"]
     soup = BeautifulSoup(get(f"https://t.me/s/{ch}").text, "html.parser")
     jobs = []
@@ -287,16 +373,57 @@ def search_telegram(site, match):
         if not body:
             continue
         hrefs = " ".join(a["href"] for a in body.find_all("a", href=True))
+        for br in body.find_all("br"):
+            br.replace_with("\n")
         # «𝗖𝗛𝗜𝗘𝗙 𝗘𝗡𝗚𝗜𝗡𝗘𝗘𝗥» (жирный шрифт из Unicode) → обычные буквы
-        text = unicodedata.normalize("NFKC", body.get_text("\n")) + "\n" + hrefs
-        if not match(text) or not (site.get("offshore") or match.is_fleet(text)):
-            continue
-        lines = [squash(x) for x in unicodedata.normalize("NFKC", body.get_text("\n")).split("\n") if squash(x)]
+        raw = unicodedata.normalize("NFKC", body.get_text(""))
+        segs = tg_segments(raw)
+        hit = [g for g in segs if match(g) and (site.get("offshore") or match.is_fleet(g))]
+        if not hit:
+            # короткий пост целиком про одну вакансию: должность и признак флота могут быть в разных абзацах
+            if len(segs) <= 3 and match(raw) and (site.get("offshore") or match.is_fleet(raw)):
+                hit = [raw]
+            else:
+                continue
+        extra = [g for g in segs if g not in hit and not match.inc.search(g) and CONTACT_HINT.search(g)]
+        text = "\n\n".join(hit + extra) + "\n" + hrefs
+        lines = [squash(x) for x in "\n".join(hit).split("\n") if squash(x)]
         title = next((x for x in lines if match(x)), lines[0] if lines else "")
-        jobs.append({"source": site["name"], "title": squash(title, 120),
-                     "details": squash(" ".join(lines), 300),
+        title = squash(re.sub(r"^[^\w(]+", "", title), 120)
+        jobs.append({"source": site["name"], "title": title,
+                     "details": squash(" ".join(lines), 300) + (f" (+ ещё {len(hit) - 1} в посте)" if len(hit) > 1 else ""),
                      "url": f"https://t.me/{msg['data-post']}", "text": text, "fetch_details": False})
     print(f"[{site['name']}] Telegram @{ch}: подходящих {len(jobs)}")
+    return jobs
+
+
+def search_orca(site, match):
+    """Orca Crew (orca-crew.lt): открытый список вакансий JobPublic/GetAll."""
+    api = site["orca_api"].rstrip("/")
+    r = requests.get(f"{api}/api/services/app/JobPublic/GetAll",
+                     params={"Sorting": "", "SkipCount": 0, "MaxResultCount": 500},
+                     headers={**HEADERS, "Accept": "application/json"}, timeout=30)
+    r.raise_for_status()
+    data = r.json()
+    items = (data.get("result") or {}).get("items", [])
+    jobs = []
+    for p in items:
+        title = squash(p.get("positionClassifierName") or "")
+        vessel = squash(p.get("vesselTypeClassifierName") or "")
+        start = (p.get("vacancyStartDate") or "")[:10]
+        start = f"{start[8:10]}.{start[5:7]}.{start[:4]}" if start else ""
+        loc = p.get("locationClassifierName") or ""
+        if not match(title) or not (site.get("offshore") or match.is_fleet(f"{title} {vessel}")):
+            continue
+        meta = " · ".join(x for x in (vessel, loc, p.get("tripLengthClassifierName"),
+                                       p.get("contractTypeClassifierName")) if x)
+        text = f"{title} on {vessel}\n{meta}\n" + (f"Joining: {start}\n" if start else "") + \
+               (f"Contract: {p['tripLengthClassifierName']}" if p.get("tripLengthClassifierName") else "")
+        jobs.append({"source": site["name"], "title": f"{title} — {vessel}" if vessel else title,
+                     "details": meta, "company": "Orca Crew", "location": loc,
+                     "url": f"{site.get('base', 'https://orca-crew.lt')}/account/vacancies?id={p['id']}",
+                     "text": text, "fetch_details": False})
+    print(f"[{site['name']}] Orca: всего {len(items)}, подходящих {len(jobs)}")
     return jobs
 
 
@@ -408,6 +535,8 @@ def search_site(site, match):
         return search_telegram(site, match)
     if site.get("osma"):
         return search_osma(site, match)
+    if site.get("orca_api"):
+        return search_orca(site, match)
     if site.get("crewell"):
         return search_crewell(site, match)
     name = site["name"]
@@ -475,9 +604,13 @@ def search_site(site, match):
                 ctx = card_text(a, 400, link_re)
             if len(link_text) < 3 or not match(full_text):
                 continue
+            need_fleet = False
             if not whole_page_fleet and not match.is_fleet(link_text + " " + ctx + " " + full):
-                continue
+                if OTHER_FLEET.search(link_text + " " + ctx + " " + full) or not site.get("details", True):
+                    continue  # явно не офшор — или страницу вакансии не открыть
+                need_fleet = True  # тип судна не указан в списке — посмотрим на странице вакансии
             jobs.append({
+                **({"need_fleet": True} if need_fleet else {}),
                 "source": name,
                 "title": squash(link_text, 120),
                 "details": ctx if ctx != link_text else "",
@@ -580,7 +713,7 @@ def enrich(job, match=None):
     cont = contacts(text, CONTACT_IGNORE["domains"], CONTACT_IGNORE["tg"])
     if job.get("fetch_details") and not (info.get("salary") and info.get("joining") and cont):
         try:
-            page = page_text(job.get("detail_url") or job["url"])
+            page = job.pop("page", None) or page_text(job.get("detail_url") or job["url"])
             for k, v in extract(page).items():
                 info.setdefault(k, v)
             for c in contacts(page, CONTACT_IGNORE["domains"], CONTACT_IGNORE["tg"]):
@@ -715,7 +848,7 @@ def collect(cfg, match, linkedin=True):
     unique = {}
     for j in found:
         unique.setdefault(j["url"], j)
-    return list(unique.values())
+    return resolve_fleet(list(unique.values()), match, load_seen())
 
 
 def main():

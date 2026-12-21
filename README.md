@@ -6,7 +6,9 @@
 **Источники:** LinkedIn, jobatsea.online, maritime-union.com, seajobs.ru, crew.sea-man.org,
 ukrcrewing.com.ua, martide.com, seacareer.com, iPS Powerful People, BSM, North Star Shipping (ERRV),
 Columbia Shipmanagement, Bourbon, DOF, POSH, OSM Thome, crewell.net,
-Telegram-каналы Job at Sea (Offshore) и Alpha Crew.
+OJ Crew, Orca Crew,
+Telegram-каналы Job at Sea (Offshore), Alpha Crew, Sea Format, CV Crew, SVS Marine, Job for Seamen,
+Help Seafarers, eCrewing.
 
 **Не подключаются** (закрыты от ботов): maritime-zone.com, WRS (их вакансии
 обычно дублируются на jobatsea и maritime-union).

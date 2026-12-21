@@ -7,6 +7,18 @@ keywords:
   - Technical Superintendent
   - Tech. Superintendent
   - Technical Manager
+  - Chief Eng
+  - Chief Engr
+  - CH/ENG
+  - Ch/Eng
+  - C/Eng
+  - Ch Eng
+  - Technical Supt
+  - Tech Supt
+  - Старший механик
+  - Стармех
+  - Ст. механик
+  - Технический суперинтендант
 
 # Если в названии есть что-то из этого — пропускаем (например, береговые инженеры не по профилю).
 exclude:
@@ -76,6 +88,15 @@ fleet:
   - Tug Supply
   - Standby vessel
   - MRV
+  - AHT
+  - FSV
+  - FSIV
+  - Fast Support
+  - Research Vessel
+  - Survey Vessel
+  - Hydrographic
+  - Офшор
+  - Оффшор
 
 # Офшорные компании: вакансия Chief Engineer у них считается офшорной,
 # даже если в названии нет PSV/AHTS и т.п. (нужно в первую очередь для LinkedIn).
@@ -243,6 +264,17 @@ sites:
     # страницы офшорных вакансий C/E — с них берётся блок «More Vacancies for Chief Engineer on Offshore fleet»
     crewell_anchors: [431206, 470746]
 
+  - name: OJ Crew
+    rss:
+      - https://ojcrew.com/feed/?post_type=vacancies
+    link_pattern: "/vacancies/[^/]+/?$"
+    urls:
+      - https://ojcrew.com/all-vacancies/
+
+  - name: Orca Crew
+    orca_api: https://api.orca-crew.lt
+    base: https://orca-crew.lt
+
   # --- Telegram-каналы с вакансиями (публичные) ---
   - name: "TG: Job at Sea | Offshore fleet"
     telegram: offshorevacancies
@@ -250,6 +282,24 @@ sites:
 
   - name: "TG: Alpha Crew"
     telegram: ALPHACREW
+
+  - name: "TG: Sea Format"
+    telegram: Sea_format
+
+  - name: "TG: CV Crew"
+    telegram: cvcrewcom
+
+  - name: "TG: Seaman Jobs (SVS Marine)"
+    telegram: seaman_jobs
+
+  - name: "TG: Job for Seamen"
+    telegram: jobfor_seamen
+
+  - name: "TG: Help Seafarers"
+    telegram: help_seafarers
+
+  - name: "TG: eCrewing"
+    telegram: ecrewing
 
   # Не подключаются автоматически (защита от ботов или нет открытого списка):
   #   Solstad, Tidewater (их вакансии публикуются на maritime-union и ukrcrewing),
@@ -259,7 +309,7 @@ sites:
 ignore_contacts:
   domains: [seajobs.ru, martide.com, maritime-union.com, jobatsea.online, sea-man.org,
             ukrcrewing.com.ua, seacareer.com, linkedin.com, teamtailor.com, workable.com,
-            talent-soft.com, lever.co, google.com, crewell.net, osmaportal.com]
+            talent-soft.com, lever.co, google.com, crewell.net, osmaportal.com, ojcrew.com]
   telegram: [seajobs, martide, jobatsea]
 
 # Сколько максимум сообщений присылать за один запуск
