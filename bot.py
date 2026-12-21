@@ -337,7 +337,8 @@ def search_workable(site, match):
     return jobs
 
 
-TG_SEP = re.compile(r"\n\s*(?:[=\-_*~•]{3,}|(?:➖\s*){3,}|(?:—\s*){3,})\s*\n|\n\s*\n")
+TG_HARD_SEP = re.compile(r"\n\s*(?:[=\-_*~•]{3,}|(?:➖\s*){3,}|(?:—\s*){3,})\s*(?=\n|$)")
+TG_BLANK = re.compile(r"\n\s*\n")
 CONTACT_HINT = re.compile(r"@[\w-]+\.\w|https?://|t\.me/|\+\d[\d\s()-]{7,}|wa\.me", re.I)
 
 
@@ -349,17 +350,19 @@ TG_SPAM = None  # заполняется из config.yaml (tg_spam)
 
 
 def tg_segments(text):
-    """Пост-подборка («HOT JOBS», «=== ... ===») → отдельные вакансии.
-    Режем по разделителям и пустым строкам; абзац-список («▪️ Chief Engineer | LPG — $12,000»
-    на каждой строке) режем ещё и по строкам."""
+    """Пост-подборка → отдельные вакансии.
+    Если есть разделители (===, ➖➖➖, ---) — каждая вакансия это блок между ними.
+    Иначе режем по пустым строкам. Блок-список («▪️ Chief Engineer | LPG — $12,000» на каждой строке)
+    режем ещё и по строкам."""
+    blocks = [b.strip() for b in TG_HARD_SEP.split("\n" + text) if b and b.strip()]
+    if len(blocks) < 2:
+        blocks = [b.strip() for b in TG_BLANK.split(text) if b and b.strip()]
     out = []
-    for seg in TG_SEP.split(text):
-        seg = (seg or "").strip()
-        if not seg:
-            continue
+    for seg in blocks:
         lines = [ln for ln in seg.split("\n") if ln.strip()]
-        if sum(1 for ln in lines if ANY_RANK.search(ln)) >= 2 and len(lines) >= 2:
-            out += lines
+        rank_lines = [ln for ln in lines if ANY_RANK.search(ln)]
+        if len(rank_lines) >= 2 and len(rank_lines) * 2 >= len(lines):
+            out += lines  # почти каждая строка — своя должность: это список
         else:
             out.append(seg)
     return out
@@ -371,7 +374,7 @@ def search_telegram(site, match):
     иначе «Chief Engineer на балкере» в подборке с «Offshore» проскакивал бы."""
     ch = site["telegram"]
     soup = BeautifulSoup(get(f"https://t.me/s/{ch}").text, "html.parser")
-    jobs = []
+    jobs, no_contact = [], 0
     for msg in soup.select("div.tgme_widget_message[data-post]"):
         body = msg.select_one(".tgme_widget_message_text")
         if not body:
@@ -396,8 +399,17 @@ def search_telegram(site, match):
         if all(bare(g) for g in hit) and (site.get("offshore") or match.is_fleet(raw)):
             # должность просто строкой в списке («• Chief Engineer») — это одна вакансия, берём весь пост
             hit, whole = [raw], True
-        extra = [g for g in segs if g not in hit and not match.inc.search(g) and CONTACT_HINT.search(g)]
-        text = "\n\n".join(hit + ([] if whole else extra)) + "\n" + hrefs
+        # абзацы только с контактами (подпись поста), без других вакансий
+        extra = [g for g in segs if g not in hit and not ANY_RANK.search(g) and not match.inc.search(g)
+                 and CONTACT_HINT.search(g) and len(g) <= 200 and g.count("\n") <= 2]
+        if len(segs) > 6:
+            extra = extra[-1:]  # в длинной подборке — только общая подпись в конце поста
+        text = "\n\n".join(hit + ([] if whole else extra)) + ("\n" + hrefs if whole or len(segs) <= 3 else "")
+        # без живого контакта (почта, телефон, WhatsApp, @рекрутер) — это замануха «перейди в наш бот»
+        hit_links = " ".join(a["href"] for a in body.find_all("a", href=True)) if whole else ""
+        if not contacts(text + "\n" + hit_links, CONTACT_IGNORE["domains"], CONTACT_IGNORE["tg"] + [ch.lower()]):
+            no_contact += 1
+            continue
         lines = [squash(x) for x in "\n".join(hit).split("\n") if squash(x)]
         title = next((x for x in lines if match(x)), lines[0] if lines else "")
         if whole and lines and len(lines[0]) > len(title) and not match(lines[0]):
@@ -406,7 +418,8 @@ def search_telegram(site, match):
         jobs.append({"source": site["name"], "title": title,
                      "details": squash(" ".join(lines), 300) + (f" (+ ещё {len(hit) - 1} в посте)" if len(hit) > 1 else ""),
                      "url": f"https://t.me/{msg['data-post']}", "text": text, "fetch_details": False})
-    print(f"[{site['name']}] Telegram @{ch}: подходящих {len(jobs)}")
+    print(f"[{site['name']}] Telegram @{ch}: подходящих {len(jobs)}"
+          + (f", без контактов пропущено {no_contact}" if no_contact else ""))
     return jobs
 
 
