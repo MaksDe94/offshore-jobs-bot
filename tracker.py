@@ -78,10 +78,8 @@ def keyboard(jid, rec=None):
         ], [
             {"text": "🚫 Не интересно", "callback_data": f"h:{jid}"},
         ]]
-        import apply  # здесь, чтобы не было циклического импорта
-        if apply.emails(rec):
-            rows.insert(1, [{"text": "📧 Откликнуться" + (" ещё раз" if rec.get("applied_to") else ""),
-                             "callback_data": f"r:{jid}"}])
+        rows.insert(1, [{"text": "📧 Откликнуться" + (" ещё раз" if rec.get("applied_to") else ""),
+                         "callback_data": f"r:{jid}"}])
     return json.dumps({"inline_keyboard": rows})
 
 

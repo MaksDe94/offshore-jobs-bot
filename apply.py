@@ -209,8 +209,9 @@ def preview(rec, to_list):
     return ("📧 <b>Отклик на вакансию</b>\n"
             f"👷 {e(rec.get('rank') or rec.get('title', ''))}"
             + (f" · {e(rec['vessel'])}" if rec.get("vessel") else "") + "\n"
-            f"📮 Кому: {e(', '.join(to_list))}\n"
-            f"✉️ Тема: {e(subject)}\n"
+            + (f"📮 Кому: {e(', '.join(to_list))}\n" if to_list else
+               "📮 Кому: в вакансии нет e-mail — впиши адрес сам или откликнись на сайте (🔗)\n")
+            + f"✉️ Тема: {e(subject)}\n"
             + (f"📎 Вложение: {e(cv_name())}\n\n" if mail_ready() and has_cv() else "\n")
             + f"<i>{e(first)}…</i>\n\n"
             "Жми «Открыть в Gmail» — письмо откроется готовым, останется прикрепить CV (📎 → Файлы) и отправить."
@@ -226,10 +227,10 @@ URL_MAX = 2000
 def long_links(rec, to_list):
     """Ссылки, слишком длинные для кнопки, — строками для текста сообщения."""
     out = []
-    for to in to_list:
+    for to in to_list or [""]:
         url = compose_url(rec, to)
         if len(url) > URL_MAX:
-            out.append(f'👉 <a href="{html.escape(url)}">📱 Открыть в Gmail → {html.escape(to)}</a>')
+            out.append(f'👉 <a href="{html.escape(url)}">📱 Открыть в Gmail → {html.escape(to or "без адреса")}</a>')
     return "\n".join(out)
 
 
@@ -247,10 +248,12 @@ def compose_url(rec, to):
 
 def keyboard(jid, to_list, rec=None):
     rows = []
-    for i, to in enumerate(to_list):
+    for i, to in enumerate(to_list or [""]):   # нет e-mail в вакансии — письмо без адреса, впишешь сам
         url = compose_url(rec or {}, to)
         if len(url) <= URL_MAX:   # длинные ссылки Telegram в кнопке не примет — они в тексте сообщения
-            rows.append([{"text": f"📱 Открыть в Gmail → {to}", "url": url}])
+            rows.append([{"text": f"📱 Открыть в Gmail → {to or 'адрес впишешь сам'}", "url": url}])
+    if rec and rec.get("url"):
+        rows.append([{"text": "🔗 Открыть вакансию", "url": rec["url"]}])
     if mail_ready() and has_cv():
         # почта подключена (/gmail) — можно отправить сразу с CV, не открывая Gmail
         for i, to in enumerate(to_list):
