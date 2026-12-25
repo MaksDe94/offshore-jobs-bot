@@ -411,6 +411,8 @@ def handle(msg):
         bot.save_settings(st)
         reply(chat, "▶️ Рассылка включена.")
 
+    elif cmd == "/security":
+        reply(chat, security_report())
     elif cmd == "/update":
         reply(chat, "🔄 Проверяю обновления…")
         try:
@@ -594,6 +596,31 @@ def restarts_line():
     return (f"♻️ Перезапусков за 7 дней: {len(hist)} (последний {ago(datetime.fromtimestamp(last['t'], timezone.utc))} — {last['why']})\n")
 
 
+def security_report():
+    """Кто заходил на сервер и когда он перезагружался (журнал wtmp читается без прав root)."""
+    e = html.escape
+    out = ["🔐 <b>Безопасность сервера</b>"]
+    try:
+        with open("/proc/uptime") as f:
+            up = float(f.read().split()[0])
+        out.append(f"🖥 Сервер работает без перезагрузки: {int(up // 86400)} дн {int(up % 86400 // 3600)} ч")
+    except (OSError, ValueError):
+        pass
+    try:
+        r = subprocess.run(["last", "-x", "-F", "-w", "-n", "30"], capture_output=True, text=True, timeout=10)
+        lines = [ln for ln in r.stdout.splitlines() if ln.strip() and not ln.startswith(("wtmp", "runlevel"))]
+        logins = [ln for ln in lines if not ln.startswith(("reboot", "shutdown"))]
+        boots = [ln for ln in lines if ln.startswith(("reboot", "shutdown"))]
+        out.append("\n👤 <b>Входы на сервер</b> (последние):")
+        out.append("<pre>" + e("\n".join(logins[:10]) or "никто не входил") + "</pre>")
+        out.append("🔁 <b>Перезагрузки/выключения:</b>")
+        out.append("<pre>" + e("\n".join(boots[:8]) or "нет записей") + "</pre>")
+        out.append("Если среди входов есть незнакомые IP или время, когда ты не заходил, — скажи, разберёмся.")
+    except (OSError, subprocess.SubprocessError) as ex:
+        out.append(f"Не удалось прочитать журнал входов: {e(str(ex))}")
+    return "\n".join(out)
+
+
 def poll():
     offset = skip_old_updates()
     while True:
@@ -634,6 +661,7 @@ def main():
         {"command": "gmail", "description": "Почта для откликов"},
         {"command": "status", "description": "Состояние бота"},
         {"command": "update", "description": "Обновить бота"},
+        {"command": "security", "description": "Кто заходил на сервер"},
         {"command": "help", "description": "Помощь"},
     ]))
     log(f"бот запущен: проверка каждые {CHECK_MINUTES} мин")
