@@ -497,6 +497,7 @@ def handle(msg):
                  f"🆕 Новых в последней проверке: {state.get('last_new', 0)}, прислал {state['last_sent']}\n")
               + f"📨 Последнюю вакансию прислал: {last_sent}\n"
               f"🔁 Проверок с запуска: {state['checks']}\n"
+              + restarts_line()
               + (f"🚧 Не пускают сервер: {', '.join(state['blocked'])}\n" if state.get("blocked") else "")
               + ("⏸ На паузе\n" if st.get("paused") else "")
               + (f"💰 Фильтр: от ${st['min_salary_day']}/сутки\n" if st.get("min_salary_day") else "")
@@ -518,6 +519,79 @@ def skip_old_updates():
     except Exception as e:  # noqa: BLE001
         log("skip_old_updates:", e)
         return None
+
+
+ALIVE = os.path.join(bot.DATA_DIR, ".alive")
+RESTARTS = os.path.join(bot.DATA_DIR, "restarts.json")
+
+
+def heartbeat():
+    """Раз в минуту отмечаемся — при следующем запуске видно, сколько бот лежал."""
+    while True:
+        try:
+            with open(ALIVE, "w") as f:
+                f.write(str(time.time()))
+        except OSError:
+            pass
+        time.sleep(60)
+
+
+def restart_reason(updated):
+    """Почему бот (пере)запустился; записываем в историю для /status. Возвращаем (текст, сколько секунд лежал)."""
+    now = time.time()
+    try:
+        with open("/proc/uptime") as f:
+            sys_up = float(f.read().split()[0])
+    except (OSError, ValueError):
+        sys_up = 1e9
+    try:
+        with open(ALIVE) as f:
+            down = now - float(f.read())
+    except (OSError, ValueError):
+        down = None
+    if updated:
+        why = "обновление"
+    elif down is None:
+        why = "первый запуск"
+    elif sys_up < 900:
+        why = "сервер перезагружался"
+    else:
+        why = "процесс бота перезапустился, systemd поднял его сам"
+    if down and down > 120:
+        why += f", не работал ~{int(down // 60)} мин"
+    try:
+        with open(RESTARTS) as f:
+            hist = json.load(f)
+    except (OSError, ValueError):
+        hist = []
+    hist = [h for h in hist if now - h["t"] < 7 * 86400] + [{"t": now, "why": why}]
+    with open(RESTARTS, "w") as f:
+        json.dump(hist, f, ensure_ascii=False)
+    return why, down
+
+
+def quiet_restart(down):
+    """Не спамим «бот запущен», если он лежал меньше 15 мин и уже писал об этом за последние 6 ч."""
+    try:
+        with open(RESTARTS) as f:
+            hist = json.load(f)
+    except (OSError, ValueError):
+        return False
+    recent = [h for h in hist[:-1] if time.time() - h["t"] < 6 * 3600]
+    return down is not None and down < 900 and bool(recent)
+
+
+def restarts_line():
+    try:
+        with open(RESTARTS) as f:
+            hist = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    hist = [h for h in hist if h["why"] != "обновление"]
+    if len(hist) < 2:
+        return ""
+    last = hist[-1]
+    return (f"♻️ Перезапусков за 7 дней: {len(hist)} (последний {ago(datetime.fromtimestamp(last['t'], timezone.utc))} — {last['why']})\n")
 
 
 def poll():
@@ -564,13 +638,18 @@ def main():
     ]))
     log(f"бот запущен: проверка каждые {CHECK_MINUTES} мин")
     flag = os.path.join(bot.DATA_DIR, ".updated")
-    if os.path.exists(flag):
+    updated = os.path.exists(flag)
+    if updated:
         os.remove(flag)  # перезапуск после автообновления
-        if owner_id():
+    why, down = restart_reason(updated)
+    log("причина запуска:", why)
+    if owner_id():
+        if updated:
             reply(owner_id(), "🔄 Бот обновился, новая версия уже работает.")
-    elif owner_id():
-        reply(owner_id(), "🟢 Бот запущен на сервере. Проверяю сайты каждые "
-              f"{CHECK_MINUTES} мин. /help — команды.")
+        elif not quiet_restart(down):
+            reply(owner_id(), f"🟢 Бот снова работает ({why}). Проверяю сайты каждые "
+                  f"{CHECK_MINUTES} мин. /help — команды.")
+    threading.Thread(target=heartbeat, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()
     threading.Thread(target=updater, daemon=True).start()
     poll()
