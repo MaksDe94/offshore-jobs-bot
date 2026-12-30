@@ -360,17 +360,23 @@ ANY_RANK = re.compile(r"\b(master|captain|officer|mate|engineer|eto|electrician|
 
 
 TG_SPAM = None  # заполняется из config.yaml (tg_spam)
+SKIP_SITES = None  # config.yaml skip_sites — сайты, где без регистрации не видно контору
 
 
 APP_LINK = re.compile(r"(^|\.)(t\.me|telegram\.me|telegram\.org|apps\.apple\.com|play\.google\.com|"
                       r"appgallery\.huawei\.com|onelink\.me|app\.link|linktr\.ee)$|\.app$", re.I)
 
 
+def skip_site(url):
+    host = urlsplit(url or "").netloc.lower().split(":")[0]
+    return bool(SKIP_SITES and host and SKIP_SITES.search(host))
+
+
 def vacancy_link(url):
     """Ссылка на страницу вакансии на сайте (не бот, не приложение, не реклама)."""
     host = urlsplit(url).netloc.lower().split(":")[0]
     path = urlsplit(url).path
-    if not host or APP_LINK.search(host) or (TG_SPAM and TG_SPAM.search(url)):
+    if not host or APP_LINK.search(host) or (TG_SPAM and TG_SPAM.search(url)) or skip_site(url):
         return False
     return len(path.strip("/")) > 3  # не просто главная страница сайта
 
@@ -892,7 +898,9 @@ def load_config():
 
 
 def make_matcher(cfg):
-    global TG_SPAM
+    global TG_SPAM, SKIP_SITES
+    skip = cfg.get("skip_sites") or []
+    SKIP_SITES = re.compile(r"(^|\.)(" + "|".join(re.escape(d.strip().lower()) for d in skip) + r")$") if skip else None
     spam = [w for w in (cfg.get("tg_spam") or []) if w and w.strip()]
     # простое вхождение без границ слов: «SeaformatBot», «t.me/SeaformatBot» тоже ловятся
     TG_SPAM = re.compile("|".join(re.escape(w.strip()) for w in spam), re.I) if spam else None
@@ -916,6 +924,8 @@ def collect(cfg, match, linkedin=True):
             print(f"[{site.get('name')}] ошибка: {e}")
     unique = {}
     for j in found:
+        if skip_site(j.get("url")):
+            continue
         unique.setdefault(j["url"], j)
     return resolve_fleet(list(unique.values()), match, load_seen())
 

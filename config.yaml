@@ -195,14 +195,6 @@ sites:
       - https://jobatsea.online/
     details: false   # страницы вакансий закрыты Cloudflare
 
-  - name: Maritime Union
-    rss:
-      - https://maritime-union.com/feed.xml
-    link_pattern: "/job/\\d+$"
-    urls:
-      - {url: "https://maritime-union.com/jobs/offshore", offshore: true}
-      - https://maritime-union.com/jobs/engine-officers
-
   - name: SeaJobs
     link_pattern: "/en/vacancy/\\d+/"
     urls:
@@ -312,7 +304,7 @@ sites:
     telegram: ecrewing
 
   # Не подключаются автоматически (защита от ботов или нет открытого списка):
-  #   Solstad, Tidewater (их вакансии публикуются на maritime-union и ukrcrewing),
+  #   Solstad, Tidewater (их вакансии публикуются на ukrcrewing),
   #   maritime-zone.com, worldwide-rs.com (WRS)
 
 # Чьи контакты не показывать в «📞 Контакты» (сами сайты-агрегаторы и их поддержка)
@@ -321,6 +313,9 @@ ignore_contacts:
             ukrcrewing.com.ua, seacareer.com, linkedin.com, teamtailor.com, workable.com,
             talent-soft.com, lever.co, google.com, crewell.net, osmaportal.com, ojcrew.com]
   telegram: [seajobs, martide, jobatsea]
+
+# Сайты, где контору видно только после регистрации: вакансии оттуда (и ссылки на них в Telegram) не присылаем
+skip_sites: [maritime-union.com]
 
 # Рекламные/скам-посты в Telegram-каналах: если в посте есть что-то из этого — пропускаем целиком
 tg_spam:

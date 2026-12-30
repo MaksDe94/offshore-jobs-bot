@@ -3,7 +3,7 @@
 Каждые 30 минут проверяет сайты и присылает в Telegram новые вакансии **офшорного флота**
 (Chief Engineer, Technical Superintendent и др.) с зарплатой, датой посадки и контрактом, если они указаны.
 
-**Источники:** LinkedIn, jobatsea.online, maritime-union.com, seajobs.ru, crew.sea-man.org,
+**Источники:** LinkedIn, jobatsea.online, seajobs.ru, crew.sea-man.org,
 ukrcrewing.com.ua, martide.com, seacareer.com, iPS Powerful People, BSM, North Star Shipping (ERRV),
 Columbia Shipmanagement, Bourbon, DOF, POSH, OSM Thome, crewell.net,
 OJ Crew, Orca Crew,
@@ -11,7 +11,9 @@ Telegram-каналы Only Offshore, Job at Sea (Offshore), Alpha Crew, CV Crew,
 Help Seafarers, eCrewing.
 
 **Не подключаются** (закрыты от ботов): maritime-zone.com, WRS (их вакансии
-обычно дублируются на jobatsea и maritime-union).
+обычно дублируются на jobatsea).
+
+**Отключён:** maritime-union.com — контору видно только после регистрации.
 
 Диагностика сайта: вкладка Actions → «Диагностика сайтов» → Run workflow → указать адрес.
 
