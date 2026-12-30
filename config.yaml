@@ -188,6 +188,7 @@ linkedin:
 sites:
   # --- доски вакансий ---
   - name: Job at Sea
+    aggregator: true   # доска объявлений: присылаем, только если видно контору или контакт
     rss:
       - https://jobatsea.online/rss/all/
     link_pattern: "/job/\\d+/"
@@ -196,22 +197,26 @@ sites:
     details: false   # страницы вакансий закрыты Cloudflare
 
   - name: SeaJobs
+    aggregator: true   # доска объявлений: присылаем, только если видно контору или контакт
     link_pattern: "/en/vacancy/\\d+/"
     urls:
       - https://seajobs.ru/en/vacancies
 
   - name: Sea-man Crew
+    aggregator: true   # доска объявлений: присылаем, только если видно контору или контакт
     link_pattern: "/vac/\\d+/"
     urls:
       - https://crew.sea-man.org/vacancies/
 
   - name: UkrCrewing
+    aggregator: true   # доска объявлений: присылаем, только если видно контору или контакт
     link_pattern: "/en/vacancy/\\d+"
     strip_query: true
     urls:
       - https://ukrcrewing.com.ua/en/vacancy/
 
   - name: Martide
+    aggregator: true   # доска объявлений: присылаем, только если видно контору или контакт
     link_pattern: "/en/jobs/[a-z0-9-]+-\\d+$"
     match_card: true
     urls:
@@ -220,6 +225,7 @@ sites:
       - https://www.martide.com/en/jobs
 
   - name: SeaCareer
+    aggregator: true   # доска объявлений: присылаем, только если видно контору или контакт
     link_pattern: "/i\\d+/"
     urls:
       - https://www.seacareer.com/chief-engineer-jobs/

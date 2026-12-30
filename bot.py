@@ -22,7 +22,7 @@ import requests
 import yaml
 from bs4 import BeautifulSoup
 
-from extract import contacts, extract
+from extract import company as extract_company, contacts, extract
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # где хранить состояние (отправленные вакансии, чат, настройки); на сервере — отдельная папка
@@ -462,7 +462,7 @@ def search_telegram(site, match):
             title = squash(re.sub(r"^[^\w(]+", "", html.unescape(title)), 120)
             jobs.append({"source": site["name"], "title": title, "details": html.unescape(squash(" ".join(lines), 300)),
                          "url": clean_url(job_link) if job_link else (post_url if i == 0 else f"{post_url}?v={i + 1}"),
-                         "text": text, "fetch_details": False})
+                         "text": text, "fetch_details": bool(job_link), "aggregator": bool(job_link)})
     print(f"[{site['name']}] Telegram @{ch}: подходящих {len(jobs)}"
           + (f", без контактов пропущено {no_contact}" if no_contact else ""))
     return jobs
@@ -780,11 +780,16 @@ def enrich(job, match=None):
         job.setdefault("vessel", match.vessels(job["title"] + " " + job["url"], text))
         if not job.get("company"):
             job["company"] = match.company(job["title"] + " " + text)
+    if not job.get("company"):
+        job["company"] = real_company(extract_company(text), job)
     info = extract(text)
     cont = contacts(text, CONTACT_IGNORE["domains"], CONTACT_IGNORE["tg"])
-    if job.get("fetch_details") and not (info.get("salary") and info.get("joining") and cont):
+    need_employer = job.get("aggregator") and not (job.get("company") or cont)
+    if job.get("fetch_details") and (need_employer or not (info.get("salary") and info.get("joining") and cont)):
         try:
             page = job.pop("page", None) or page_text(job.get("detail_url") or job["url"])
+            if not job.get("company"):
+                job["company"] = real_company(extract_company(page) or (match.company(page) if match else ""), job)
             for k, v in extract(page).items():
                 info.setdefault(k, v)
             for c in contacts(page, CONTACT_IGNORE["domains"], CONTACT_IGNORE["tg"]):
@@ -797,6 +802,24 @@ def enrich(job, match=None):
     if cont:
         job["contacts"] = ", ".join(cont[:5])
     return job
+
+
+def real_company(name, job):
+    """Название конторы, но не самого сайта-доски («Martide», «Job at Sea»)."""
+    name = squash(name or "")
+    if not name:
+        return ""
+    low = re.sub(r"[^a-z0-9а-я]", "", name.lower())
+    src = re.sub(r"[^a-z0-9а-я]", "", re.sub(r"^TG:\s*", "", job.get("source", "")).lower())
+    host = re.sub(r"[^a-z0-9]", "", urlsplit(job.get("url", "")).netloc.lower().replace("www.", "").split(".")[0])
+    if (src and (low in src or src in low)) or (host and (host in low or low in host)):
+        return ""
+    return name
+
+
+def no_employer(job):
+    """Вакансия с доски, где не видно ни конторы, ни почты/телефона — «зарегистрируйтесь, чтобы увидеть»."""
+    return bool(job.get("aggregator") and not job.get("company") and not job.get("contacts"))
 
 
 def format_job(job):
@@ -919,7 +942,11 @@ def collect(cfg, match, linkedin=True):
         found += search_linkedin(cfg["linkedin"], match)
     for site in cfg.get("sites", []):
         try:
-            found += search_site(site, match)
+            got = search_site(site, match)
+            if site.get("aggregator"):
+                for j in got:
+                    j["aggregator"] = True
+            found += got
         except Exception as e:  # noqa: BLE001 — один сломанный сайт не должен ронять остальные
             print(f"[{site.get('name')}] ошибка: {e}")
     unique = {}
@@ -964,6 +991,9 @@ def main():
     if dry:
         for j in new[:15]:
             enrich(j, match)
+            if no_employer(j):
+                print("ПРОПУСК (не видно конторы):", j["title"], j["url"])
+                continue
             print(format_job(j).replace("\n", " / "))
         return
 

@@ -134,6 +134,23 @@ def contacts(text, ignore_domains=(), ignore_tg=()):
         else:
             add(f"WhatsApp +{digits}")
     for t in TG_RE.findall(text):
-        if t.lower() not in ignore_tg and t.lower() not in TG_JUNK and not t.lower().endswith("bot"):
+        if not any(t.lower().startswith(x) for x in ignore_tg) and t.lower() not in TG_JUNK and not t.lower().endswith("bot"):
             add(f"@{t}")
     return out[:5]
+
+
+# Кто разместил вакансию на доске: «Posted by: Ryan Ship Management», «Company: …», Martide «Apply now X Posted 2 months ago»
+_STOP = (r"(?=\s*(?:\||·|•|Category|Vessel|Salary|Location|Updated|Posted|Rank|Joining|Contract|Date|Flag|"
+         r"Apply|Description|Requirements|Тип|Зарплата|Должность|Дата|Флаг|$))")
+COMPANY_RE = re.compile(
+    r"(?:Posted by|Company(?:\s+name)?|Employer|Ship\s?owner|Manning(?:\s+agent|\s+agency)?|Crewing(?:\s+agency)?|"
+    r"Agency|Recruiter|Компания|Работодатель|Судовладелец|Крюинг(?:овая компания)?)\s*[:\-–]\s*"
+    r"([A-ZА-Я0-9][^\n|·•:]{1,60}?)" + _STOP
+    + r"|Apply now\s+([A-Z][^\n|·•:]{2,60}?)\s+Posted\b", re.M)
+
+
+def company(text):
+    m = COMPANY_RE.search(re.sub(r"[ \t]+", " ", text or ""))
+    if not m:
+        return ""
+    return (m.group(1) or m.group(2) or "").strip(" .,-–")

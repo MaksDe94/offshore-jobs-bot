@@ -120,11 +120,15 @@ def check(force_linkedin=False):
         now = datetime.now(timezone.utc).isoformat()
         limit = int(cfg.get("max_messages_per_run", 30))
         min_day = int(bot.load_settings().get("min_salary_day") or 0)
-        sent = cheap = 0
+        sent = cheap = hidden = 0
         for j in new:
             if sent >= limit:
                 break
             bot.enrich(j, match)
+            if bot.no_employer(j):
+                hidden += 1
+                seen[j["url"]] = now  # контора скрыта за регистрацией — не присылаем
+                continue
             if tracker.too_cheap(j, min_day):
                 cheap += 1
                 seen[j["url"]] = now  # дешевле порога — молча пропускаем
@@ -134,6 +138,8 @@ def check(force_linkedin=False):
                 seen[j["url"]] = now
             time.sleep(1.1)
         bot.save_seen(seen)
+        if hidden:
+            log(f"пропущено без конторы и контактов: {hidden}")
         if cheap:
             log(f"пропущено по зарплате (< ${min_day}/сутки): {cheap}")
 
@@ -365,7 +371,8 @@ def handle(msg):
             reply(chat, "Пока нечего показать — запусти /search.")
         match = bot.make_matcher(cfg)
         for j in jobs:
-            send_job(bot.enrich(j, match))
+            if not bot.no_employer(bot.enrich(j, match)):
+                send_job(j)
             time.sleep(1.1)
 
     elif cmd == "/list":
